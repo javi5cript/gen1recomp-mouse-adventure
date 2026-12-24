@@ -48,22 +48,17 @@ package.preload["src.ui.PartyMenu"] = function()
     {push=function(g,screen,mon) g.stack:push({screen=screen,mon=mon}) end})
 end
 package.preload["src.world.PikachuFollower"] = function()
-  return {isFollowingDisabled=function() return false end}
+  return {isFollowingDisabled=function() return false end, modifyHappiness=function() end}
 end
-package.preload["src.ui.MoveSelectMenu"] = function() return {draw=function() end} end
-package.preload["src.ui.MoveLearnMenu"] = function() return {draw=function() end} end
 package.preload["src.core.Strings"] = function()
-  return function(text, ...) return select("#",...)>0 and string.format(text,...) or text end
+  return setmetatable({source=function(text) return text end}, {
+    __call=function(_,text,...) return select("#",...)>0 and string.format(text,...) or text end})
 end
 package.preload["src.ui.Theme"] = function()
   return {textBox={tx=0,ty=12,tw=20,th=6,maxCols=18},
     choiceBox={tx=14,ty=7,tw=6,th=5,firstItem=1}}
 end
-package.preload["src.core.GamepadMap"] = function()
-  return { gamepadBindings = function() return {} end,
-    rawBindings = function() return {} end, DEFAULT_PAD_ACTIONS = {} }
-end
-package.preload["src.core.GameVersion"] = function() return {} end
+package.preload["src.core.GameVersion"] = function() return {isYellow=function() return false end} end
 package.preload["src.core.Sound"] = function()
   return { play = function() end, playPress = function() end,
     playPikaCry=function() end, playCry=function() end }
@@ -81,7 +76,10 @@ local tilted, projected, voxelLevel = false, false, 3
 local projectionCase, draws, wheelBehavior, previousKeys, frameCase
 local currentFont, fontStack, fontDPI, fontsCreated
 local function testFont(size)
-  return {size=size, getWidth=function(_,text) return #text*7*size/12 end,
+  return {size=size, getWidth=function(_,text)
+      assert(utf8.len(text),"invalid UTF-8 passed to font")
+      return #text*7*size/12
+    end,
     getHeight=function() return size end, release=function(self) self.released=true end}
 end
 package.preload["src.render.Tilt"] = function()
@@ -189,6 +187,9 @@ local function setup()
   currentFont, fontStack, fontDPI, fontsCreated = testFont(12), {}, 1, {}
   draws = {lines={},ellipses={},widths={},rects={},text={}}
   package.loaded["src.render.Pipelines"] = nil
+  package.loaded["src.ui.ShopMenu"] = nil
+  package.loaded["src.ui.BoxMenu"] = nil
+  require("src.ui.Screens").invalidate()
   holds, options, events, steps, registry = {}, {}, {}, {}, {}
   hooks = Hooks.new()
   game = { data = { sprites = { player = {} }, field = {} }, save = {},
@@ -202,6 +203,8 @@ local function setup()
     if wheelBehavior then return wheelBehavior(self, ...) end
   end
   game.keypressed=function(_,key) previousKeys[#previousKeys+1]=key end
+  -- Game:cancelPointers emits no events once the last button is up.
+  game.cancelPointers=function(self) self.pointersCleared=true end
   package.loaded["src.core.Game"] = game
   game.input:init()
   ow = { isOverworld = true, map = map("start"),
@@ -224,6 +227,8 @@ local function setup()
   ow.handleInput, ow.checkEdgeExit = native.handleInput, native.checkEdgeExit
   ow.dirHeld = native.dirHeld
   ow.npcAtCell, ow.nativeInteract = native.npcAtCell, native.interact
+  ow.tilesetHasWater = native.tilesetHasWater
+  game.data.field.waterTilesets = {}
   ow.checkLedgeHop = function() return false end
   ow.checkBoulderPush = function() return false end
   ow.canCollisionWarp = function() return false end
@@ -443,6 +448,12 @@ test("physical hold survives cancellation and takes over", function()
   tick(50); eq(steps[#steps], "up")
   game.input:sourceRelease("up", "keyboard:up")
 end)
+test("a key tapped between polls cancels steering without losing its edge",function()
+  pointer("pressed"); tick(10)
+  game.input:keypressed("x"); game.input:keyreleased("x")
+  tick(); assert(game.input:wasPressed("b")); noHold()
+  tick(60); eq(ow.player.cellX,51)
+end)
 test("scripted arrival pauses then resumes", function()
   pointer("pressed"); tick(10)
   ow.scriptMoves = {{}}
@@ -541,6 +552,7 @@ end
 local Menu=require("src.ui.Menu")
 local ListMenu=require("src.ui.ListMenu")
 local ChoiceBox=require("src.ui.ChoiceBox")
+local QuantityBox=require("src.ui.QuantityBox")
 local NamingScreen=require("src.ui.NamingScreen")
 local TextBox=require("src.render.TextBox")
 local TitleState=require("src.ui.TitleState")
@@ -613,6 +625,33 @@ test("solid scenery dispatches native hidden-object interaction",function()
   pointer("pressed",0,-12); pointer("released",0,-12); tick(5)
   eq(calls[1],"PC"); eq(#steps,0)
 end)
+for _, wet in ipairs({false,true}) do
+  test(wet and "real shore stays steerable while surfing"
+    or "indoor scenery with a shore tile ID opens through native interaction",function()
+    local _,calls=worldFixture(3,0)
+    -- A synthetic 2x4 room. The bottom-left tile at (0,1) is also a shore
+    -- ID, as on the bedroom PC. Only the tileset can disambiguate it.
+    game.data.field.waterTilesets={"COAST"}
+    ow.map=require("src.world.Map").new({
+      id="room",tileset=wet and "COAST" or "ROOM",width=1,height=2,blocks={0,0},
+    },{walkable={1},blocks={{[5]=1,[7]=1,[13]=0x32,[15]=1}}})
+    ow.player=Player.new(game.data,0,2,"left")
+    ow.player.surfing=wet
+    ow.tryHiddenObject=function(_,x,y)
+      eq(x,0); eq(y,1); calls[#calls+1]="PC"; return true
+    end
+    assert(ow.map:isWaterCell(0,1) and not ow.map:isWalkableCell(0,1))
+    render()
+    pointer("pressed",0,-16); tick(wet and 14 or 2)
+    pointer("released",0,-16); tick(20)
+    if wet then
+      eq(#calls,0); eq(ow.player.cellY,1)
+    else
+      eq(calls[1],"PC"); eq(#calls,1); eq(#steps,0)
+    end
+    noHold()
+  end)
+end
 test("sprite-head clicks use world scaling and camera offsets not UI scale",function()
   local npc,calls=worldFixture(1,0)
   game.renderer.wipeWox,game.renderer.wipeWoy=75,45
@@ -652,10 +691,25 @@ test("right-click cancels a pending turn-and-interact",function()
   pointer("pressed",16,0,{button=2}); tick(5)
   eq(#calls,0); noHold()
 end)
+test("right-click over the dock cancels a released turn-and-interact",function()
+  local _,calls=worldFixture(1,0)
+  drawDock()
+  pointer("pressed",16,0); pointer("released",16,0)
+  uiPointer("pressed",90,640,2,true); uiPointer("released",90,640,2,true)
+  tick(); assert(not game.input:wasPressed("b"))
+  tick(5); eq(#calls,0); noHold()
+end)
 test("focus loss cancels interaction even while its pointer is captured",function()
   local _,calls=worldFixture(1,0)
   pointer("pressed",16,0); pointer("cancelled"); tick(5)
   eq(#calls,0); noHold()
+end)
+test("focus loss after release cancels a queued turn even without a pointer event",function()
+  local _,calls=worldFixture(1,0)
+  pointer("pressed",16,0); pointer("released",16,0)
+  game.input:reset(); game:cancelPointers()
+  assert(game.pointersCleared)
+  tick(5); eq(#calls,0); eq(ow.player.facing,"down"); noHold()
 end)
 test("physical input takes priority over turn-and-interact",function()
   local _,calls=worldFixture(1,0)
@@ -680,6 +734,21 @@ test("changed sign identity cancels its queued confirmation",function()
   pointer("pressed",16,4); tick()
   ow.map.signs["51_50"]={text="NEW"}; tick(5); eq(#calls,0)
 end)
+for _,kind in ipairs({"sign","tile","counter NPC"}) do
+  test("queued inspection cannot activate a newly arrived "..kind,function()
+    local npc,calls=worldFixture(3,0)
+    ow.map=map("room",function(x,y) return x==51 and y==50 end)
+    ow.map.cellTile=function() return 1 end
+    ow.map.counters={["51_50"]=true}
+    ow.tryHiddenObject=function() calls[#calls+1]="replacement"; return true end
+    pointer("pressed",16,0); pointer("released",16,0)
+    tick(); eq(ow.player.facing,"right")
+    if kind=="sign" then ow.map.signs={["51_50"]={text="NEW"}}
+    elseif kind=="tile" then ow.map.cellTile=function() return 2 end
+    else npc.cellX=52 end
+    tick(4); eq(#calls,0); noHold()
+  end)
+end
 test("adjacent clicks never rotate a player in the middle of a step",function()
   local _,calls=worldFixture(0,-1)
   ow.player.facing="right"; ow.player.turnTimer=0
@@ -830,11 +899,266 @@ test("native item-box list click and lookahead protection",function()
   local menu=ListMenu.new(game,"ITEMS",items,{itemBox=true,onChoose=function(item) picked=item.value end})
   uiFrame(menu); clickUI(55,50); eq(picked,2)
 end)
+local function shopFixture()
+  game.data.items={POKE_BALL={name="BALL",price=200}}
+  game.data.text={}
+  game.save.inventory={POKE_BALL=2}
+  game.save.bagOrder={"POKE_BALL"}
+  game.save.money=1000
+  return require("src.ui.Screens").build(game,"ShopMenu",{"POKE_BALL"},noop)
+end
+test("native shop BUY, SELL and QUIT use the clerk's own decorated menu",function()
+  local shop=shopFixture()
+  uiFrame(shop); uiPointer("moved",100,100)
+  game:wheelmoved(0,-1); tick(3); eq(shop.index,2)
+  assert(clickUI(24,12)); local buy=game.stack:top()
+  eq(buy.items[1].price,"¥200")
+  assert(clickUI(55,34)); local qty=game.stack:top()
+  eq(getmetatable(qty),QuantityBox); eq(qty.unitPrice,200)
+  assert(clickUI(148,84,2)); eq(game.stack:top(),buy)
+  assert(clickUI(80,72,2)); eq(game.stack:top(),shop)
+  assert(clickUI(24,28)); local sell=game.stack:top()
+  eq(sell.items[1].count,2)
+  assert(clickUI(55,34)); eq(game.stack:top().unitPrice,100)
+  assert(clickUI(148,84,2)); assert(clickUI(80,72,2))
+  eq(game.stack:top(),shop); eq(game.save.money,1000)
+  assert(clickUI(24,44)); eq(getmetatable(game.stack:top()),TextBox)
+end)
+for _,reason in ipairs({"low balance","stack limit"}) do
+  test("native shop rejects an order without spending money on "..reason,function()
+    local shop=shopFixture()
+    if reason=="low balance" then game.save.money=199 else game.save.inventory.POKE_BALL=99 end
+    local money,balls=game.save.money,game.save.inventory.POKE_BALL
+    uiFrame(shop)
+    assert(clickUI(24,12)); assert(clickUI(55,34)); assert(clickUI(148,84))
+    eq(getmetatable(game.stack:top()),ChoiceBox)
+    assert(clickUI(132,66)); tick(20)
+    eq(getmetatable(game.stack:top()),TextBox)
+    eq(game.save.money,money); eq(game.save.inventory.POKE_BALL,balls); noHold()
+  end)
+end
+test("native shop sells the selected quantity once at half price and removes the empty stack",function()
+  local shop=shopFixture()
+  uiFrame(shop)
+  assert(clickUI(24,28)); local sell=game.stack:top()
+  assert(clickUI(55,34)); game:wheelmoved(0,1); tick(3)
+  eq(game.stack:top().qty,2); assert(clickUI(148,84)); assert(clickUI(132,66))
+  tick(20); eq(game.stack:top(),sell); eq(game.save.money,1200)
+  eq(game.save.inventory.POKE_BALL,nil); eq(#game.save.bagOrder,0)
+  eq(#sell.items,1); assert(sell.items[1].cancel); noHold()
+end)
+test("custom shop drawing and a spoofed screen ID do not get native rows",function()
+  local real=shopFixture()
+  real.draw=noop
+  uiFrame(real); eq(clickUI(24,12),false)
+  local copy=Menu.new(game,real.items,{tx=0,ty=0,tw=11,th=7})
+  copy.screenId="ShopMenu"; copy.draw=noop
+  uiFrame(copy); eq(clickUI(24,12),false)
+  game:wheelmoved(0,-1); tick(3); eq(copy.index,1)
+end)
+test("changed clerk layout cancels an outstanding shop click",function()
+  local shop=shopFixture()
+  uiFrame(shop)
+  assert(uiPointer("pressed",80+24*3,30+12*2))
+  uiPointer("released",80+24*3,30+12*2)
+  shop.draw=noop; tick(3)
+  eq(game.stack:top(),shop); eq(game.save.money,1000); noHold()
+end)
+local function storageFixture()
+  game.data.text={}
+  game.data.pokemon={ONE={name="ONE"},TWO={name="TWO"}}
+  game.save.party={{species="ONE",level=6},{species="TWO",level=3,nickname="MOUSE"}}
+  local pc=require("src.ui.Screens").build(game,"BoxMenu")
+  uiFrame(pc)
+  return pc,game.save.boxes[1]
+end
+test("native storage deposits and withdraws the chosen party member via its own menu",function()
+  local pc,box=storageFixture()
+  local caught=game.save.party[2]
+  assert(clickUI(24,36)); eq(game.stack:top().kind,"pc_box_deposit")
+  assert(clickUI(56,50)); eq(game.stack:top().items[1].label,"DEPOSIT")
+  assert(clickUI(100,100)); eq(#game.save.party,1); eq(box[1],caught)
+  eq(getmetatable(game.stack:pop()),TextBox); eq(game.stack:top(),pc); render()
+  assert(clickUI(24,20)); eq(game.stack:top().kind,"pc_box_withdraw")
+  assert(clickUI(56,34)); eq(game.stack:top().items[1].label,"WITHDRAW")
+  assert(clickUI(100,100)); eq(#box,0); eq(game.save.party[2],caught)
+end)
+for _,reason in ipairs({"empty box","full party","last party member","full box"}) do
+  test("native PC refuses a transfer with "..reason,function()
+    local _,box=storageFixture()
+    local party=game.save.party
+    if reason=="full party" then
+      for i=3,require("src.pokemon.Party").MAX do party[i]={species="ONE",level=5} end
+      box[1]={species="TWO",level=4}
+    elseif reason=="last party member" then party[2]=nil
+    elseif reason=="full box" then
+      for i=1,require("src.pokemon.Boxes").CAPACITY do box[i]={species="TWO",level=4} end
+    end
+    local n,m=#party,#box
+    local withdraw=reason=="empty box" or reason=="full party"
+    assert(clickUI(24,withdraw and 20 or 36))
+    eq(getmetatable(game.stack:top()),TextBox); eq(#party,n); eq(#box,m); noHold()
+  end)
+end
+local function releasePrompt()
+  local _,box=storageFixture()
+  for i=1,2 do box[i]={species="TWO",level=4,nickname="MOUSE"} end
+  assert(clickUI(24,52)); local list=game.stack:top()
+  eq(list.kind,"pc_box_release"); assert(clickUI(56,34))
+  for i=1,40 do
+    local s=game.stack:top()
+    if getmetatable(s)==ChoiceBox then
+      eq(s.index,2,"RELEASE must default to NO")
+      return box,list,s
+    end
+    if s.waiting then clickUI(80,120) end
+    tick(10)
+  end
+  error("No release confirmation")
+end
+test("declining a PC release preserves both identically named Pokemon",function()
+  local box,list=releasePrompt()
+  local first,second=box[1],box[2]
+  assert(clickUI(132,82)); tick(20)
+  eq(game.stack:top(),list); eq(#box,2); eq(box[1],first); eq(box[2],second)
+end)
+for _,reason in ipairs({"changed selection","replaced member"}) do
+  test("queued release YES cancels on "..reason,function()
+    local box,list,choice=releasePrompt()
+    assert(uiPointer("pressed",80+132*3,30+66*2))
+    uiPointer("released",80+132*3,30+66*2)
+    if reason=="changed selection" then list.index=2 else box[1]={species="TWO",level=4,nickname="MOUSE"} end
+    tick(20); eq(game.stack:top(),choice); eq(choice.index,2); eq(choice.pending,nil)
+    eq(#box,2); noHold()
+  end)
+end
+test("decorated storage with a replacement renderer is not a native menu",function()
+  local pc=storageFixture()
+  pc.draw=noop; render(); eq(clickUI(24,36),false)
+  game:wheelmoved(0,-1); tick(3); eq(pc.index,1)
+end)
+for _,stage in ipairs({"list","confirmation"}) do
+  test("changed party slot cancels a queued deposit "..stage,function()
+    local _,box=storageFixture()
+    assert(clickUI(24,36))
+    if stage=="confirmation" then assert(clickUI(56,50)) end
+    local owner=game.stack:top()
+    local x,y=stage=="list" and 56 or 100,stage=="list" and 50 or 100
+    assert(uiPointer("pressed",80+x*3,30+y*2))
+    uiPointer("released",80+x*3,30+y*2)
+    game.save.party[2]={species="TWO",level=3,nickname="MOUSE"}
+    tick(3); eq(game.stack:top(),owner); eq(#box,0); eq(#game.save.party,2)
+  end)
+end
+test("withdrawal cannot act on a substituted box member with the same nickname",function()
+  local _,box=storageFixture()
+  box[1]={species="TWO",level=4,nickname="MOUSE"}
+  assert(clickUI(24,20)); assert(clickUI(56,34))
+  local menu=game.stack:top()
+  assert(uiPointer("pressed",80+100*3,30+100*2))
+  uiPointer("released",80+100*3,30+100*2)
+  box[1]={species="TWO",level=4,nickname="MOUSE"}
+  tick(2); eq(game.stack:top(),menu); eq(#box,1); eq(#game.save.party,2)
+end)
+for _,priced in ipairs({false,true}) do
+  test((priced and "shop" or "PC").." quantity wheel wraps natively and only an amount click confirms",function()
+    local answers={}
+    local box=QuantityBox.new(game,{max=4,unitPrice=priced and 200 or nil,
+      onDone=function(n) answers[#answers+1]=n end})
+    uiFrame(box)
+    eq(clickUI(80,64),false)
+    eq(clickUI(priced and 60 or 100,84),false)
+    game:wheelmoved(0,-1); tick(2); eq(box.qty,4)
+    game:wheelmoved(0,2); tick(4); eq(box.qty,2)
+    eq(#answers,0); eq(game.stack:top(),box)
+    assert(clickUI(priced and 68 or 140,84))
+    eq(answers[1],2); eq(#answers,1); eq(game.stack:top(),ow); noHold()
+  end)
+  test((priced and "shop" or "PC").." quantity boundaries at every native limit from 1 to 99",function()
+    for limit=1,99 do
+      local answer,calls=nil,0
+      local box=QuantityBox.new(game,{max=limit,unitPrice=priced and 200 or nil,
+        onDone=function(n) answer=n; calls=calls+1 end})
+      uiFrame(box); uiPointer("moved",100,100)
+      game:wheelmoved(0,-1); tick(3); eq(box.qty,limit,"wrap to "..limit)
+      game:wheelmoved(0,1); tick(3); eq(box.qty,1,"wrap from "..limit)
+      for _=1,10 do game:wheelmoved(0,0.1) end
+      tick(3); eq(box.qty,limit==1 and 1 or 2)
+      for _=1,10 do game:wheelmoved(0,-0.1) end
+      tick(3); eq(box.qty,1)
+      game:wheelmoved(0,6); tick()
+      eq(calls,0); assert(clickUI(priced and 148 or 140,84)); tick(15)
+      eq(calls,1); eq(answer,limit==1 and 1 or 2,"confirmed amount at limit "..limit)
+      eq(game.stack:top(),ow); noHold()
+    end
+  end)
+end
+test("quantity right-click uses native cancellation and wheel opt-out is respected",function()
+  local cancelled=false
+  local box=QuantityBox.new(game,{max=5,onDone=function(n) cancelled=n==nil end})
+  uiFrame(box); options.wheel_lists=false
+  uiPointer("moved",110,50)
+  game:wheelmoved(0,1); tick(3); eq(box.qty,1)
+  assert(clickUI(140,84,2)); assert(cancelled); eq(game.stack:top(),ow)
+end)
+test("shop total price confirms the displayed quantity, not the rest of a wheel burst",function()
+  local answer
+  local box=QuantityBox.new(game,{max=9,unitPrice=200,onDone=function(n) answer=n end})
+  uiFrame(box); uiPointer("moved",110,50)
+  game:wheelmoved(0,5); tick(); eq(box.qty,2)
+  assert(clickUI(148,84)); tick(10)
+  eq(answer,2); eq(game.stack:top(),ow); noHold()
+end)
+test("quick gamepad B cancels a queued mouse purchase without losing the native input",function()
+  local answer="pending"
+  local box=QuantityBox.new(game,{max=5,unitPrice=200,onDone=function(n) answer=n end})
+  uiFrame(box)
+  assert(uiPointer("pressed",80+148*3,30+84*2))
+  uiPointer("released",80+148*3,30+84*2)
+  game.input:gamepadpressed(nil,"b"); game.input:gamepadreleased(nil,"b")
+  tick(); assert(game.input:wasPressed("b") and not game.input:wasPressed("a"))
+  eq(answer,nil); eq(game.stack:top(),ow); tick(3); noHold()
+end)
+for _,field in ipairs({"qty","max","unitPrice","onDone","draw"}) do
+  test("stale quantity click cancels when "..field.." changes",function()
+    local confirmed=false
+    local box=QuantityBox.new(game,{max=5,onDone=function() confirmed=true end})
+    uiFrame(box)
+    assert(uiPointer("pressed",80+140*3,30+84*2))
+    uiPointer("released",80+140*3,30+84*2)
+    if field=="draw" or field=="onDone" then box[field]=noop else box[field]=2 end
+    tick(2); assert(not confirmed); eq(game.stack:top(),box); noHold()
+  end)
+end
+test("custom quantity drawing gets neither guessed clicks nor wheel input",function()
+  local box=QuantityBox.new(game,{max=3})
+  box.draw=noop; uiFrame(box)
+  eq(clickUI(140,84),false)
+  game:wheelmoved(0,2); tick(4); eq(box.qty,1); eq(game.stack:top(),box)
+end)
+test("quantity wheel yields to an existing handler and stops on a new limit",function()
+  local box=QuantityBox.new(game,{max=6})
+  uiFrame(box); uiPointer("moved",110,50)
+  wheelBehavior=function() box.qty=2 end
+  game:wheelmoved(0,1); tick(3); eq(box.qty,2)
+  wheelBehavior=nil
+  game:wheelmoved(0,3); tick(); eq(box.qty,3)
+  box.max=5; tick(4); eq(box.qty,3); eq(game.stack:top(),box); noHold()
+end)
 test("dialogue click advances without moving player",function()
   local done=false
   local box=TextBox.new(game,"HELLO",function() done=true end,{instant=true})
   uiFrame(box); clickUI(8,8); tick(40)
   assert(done); eq(ow.player.cellX,50); eq(ow.player.cellY,50)
+end)
+test("a hidden text box cannot consume a previously queued click",function()
+  local visibility=require("src.battle.UIVisibility")
+  local before=visibility.bottomVisible
+  local box=TextBox.new(game,"HELLO",noop,{instant=true})
+  uiFrame(box); assert(uiPointer("pressed",104,46))
+  visibility.bottomVisible=function() return false end
+  tick(2); visibility.bottomVisible=before
+  eq(game.stack:top(),box); noHold()
 end)
 test("choice click selects NO without bypassing answer delay",function()
   local answer
@@ -842,6 +1166,19 @@ test("choice click selects NO without bypassing answer delay",function()
   uiFrame(box); clickUI(132,82)
   eq(answer,nil); tick(30); eq(answer,false)
 end)
+for _,reason in ipairs({"hidden","changed callback"}) do
+  test("queued YES cancels on "..reason,function()
+    local visibility=require("src.battle.UIVisibility")
+    local before=visibility.bottomVisible
+    local box=ChoiceBox.new(game,function() error("stale YES") end,{defaultNo=true})
+    uiFrame(box)
+    assert(uiPointer("pressed",80+132*3,30+66*2))
+    if reason=="hidden" then visibility.bottomVisible=function() return false end
+    else box.onChoose=function() error("changed YES") end end
+    tick(2); visibility.bottomVisible=before
+    eq(box.index,2); eq(box.pending,nil); noHold()
+  end)
+end
 test("bottom anchored choice coordinates use UI scale not world scale",function()
   local answer
   local box=ChoiceBox.new(game,function(yes) answer=yes end,{anchor="bottom"})
@@ -876,6 +1213,137 @@ test("level-up stat card click sends A to dismiss it",function()
   assert(clickUI(80,60)); tick()
   assert(dismissed)
 end)
+test("only a fresh right-click during the evolution flash cancels",function()
+  local state=setmetatable({game=game,screenId="EvolutionState",t=75,cancelable=true,
+    oldName="TEST",mon={species="TEST"}},require("src.ui.EvolutionState"))
+  uiFrame(state)
+  assert(clickUI(80,72,2)); tick(10)
+  assert(not state.done and not state.canceled)
+  eq(clickUI(80,72),false)
+  assert(clickUI(80,72,2))
+  assert(state.done and state.canceled and game.stack:top().boxTx)
+end)
+test("stone evolution ignores the cancel button",function()
+  local state=setmetatable({game=game,screenId="EvolutionState",t=100,cancelable=false},
+    require("src.ui.EvolutionState"))
+  uiFrame(state)
+  assert(clickUI(80,72,2)); eq(game.stack:top(),state)
+  assert(not state.done and not state.canceled)
+end)
+local function forgetMove()
+  game.data.moves={ONE={name="One"},SURF={name="Surf"},THREE={name="Three"},
+    FOUR={name="Four"},NEW={name="New",pp=15},OTHER={name="Other",pp=10}}
+  local mon={nickname="TEST",moves={{id="ONE"},{id="SURF"},{id="THREE"},{id="FOUR"}}}
+  game.save.party={mon}
+  local menu=require("src.ui.MoveLearnMenu").new(game,mon,"NEW")
+  menu.selecting=true
+  uiFrame(menu)
+  return menu,mon
+end
+test("native move replacement uses the clicked slot and new move PP",function()
+  local menu,mon=forgetMove()
+  assert(clickUI(60,84)); eq(menu.index,3)
+  eq(mon.moves[3].id,"NEW"); eq(mon.moves[3].pp,15)
+  eq(mon.moves[2].id,"SURF"); assert(game.stack:top().boxTx)
+end)
+test("native move replacement refuses to forget an HM",function()
+  local menu,mon=forgetMove()
+  assert(clickUI(60,76)); eq(menu.index,2); eq(mon.moves[2].id,"SURF")
+  assert(menu.selecting and game.stack:top().boxTx)
+end)
+for _, change in ipairs({"proposed move","old move","party slot","prompt"}) do
+  test("pending move replacement cancels on changed "..change,function()
+    local menu,mon=forgetMove()
+    assert(uiPointer("pressed",260,198))
+    uiPointer("released",260,198)
+    if change=="proposed move" then menu.newMoveId="OTHER"
+    elseif change=="old move" then mon.moves[3].id="FOUR"
+    elseif change=="party slot" then game.save.party[1]={moves={}}
+    else menu.selecting=false end
+    tick(2)
+    eq(game.stack:top(),menu); eq(menu.index,1)
+    eq(mon.moves[3].id,change=="old move" and "FOUR" or "THREE")
+  end)
+end
+local function ceremony()
+  game.save.party={{species="ONE"},{species="TWO"}}
+  local state=setmetatable({screenId="HallOfFame",game=game,index=1,phase="mons",
+    timer=80,scrollX=96,showHofBanner=false},require("src.ui.HallOfFame"))
+  uiFrame(state)
+  return state
+end
+test("Hall of Fame accepts clicks after the portrait settles",function()
+  local state=ceremony()
+  state.scrollX=76; render()
+  eq(clickUI(80,72),false); tick(4)
+  assert(not state.showHofBanner)
+  assert(clickUI(80,72)); assert(state.showHofBanner)
+  assert(clickUI(80,72)); eq(state.phase,"fade")
+  eq(clickUI(80,72),false)
+end)
+for _, change in ipairs({"index","banner","member","renderer"}) do
+  test("pending ceremony click stops at a changed "..change,function()
+    local state=ceremony()
+    assert(uiPointer("pressed",320,174))
+    uiPointer("released",320,174)
+    if change=="index" then state.index=2
+    elseif change=="banner" then state.showHofBanner=true
+    elseif change=="member" then game.save.party[1]={species="OTHER"}
+    else state.draw=noop end
+    tick()
+    eq(state.phase,"mons"); eq(state.showHofBanner,change=="banner")
+    if change=="renderer" then eq(clickUI(80,72),false) end
+  end)
+end
+test("Hall of Fame player stats advance through the native handler",function()
+  local state=ceremony()
+  state.phase="player_stats"
+  local shown=false
+  state.showDexTexts=function() shown=true end
+  render(); assert(clickUI(80,72))
+  eq(state.phase,"player_dex"); assert(shown)
+end)
+test("credits accept a click only at THE END",function()
+  local ended=0
+  local state=setmetatable({screenId="Credits",game=game,phase="hold",timer=30,
+    onDone=function() ended=ended+1 end},require("src.ui.Credits"))
+  uiFrame(state); eq(clickUI(80,72),false)
+  state.phase="end_wait"; render()
+  assert(clickUI(80,72)); eq(ended,1); eq(game.stack:top(),ow)
+end)
+local function leaguePC()
+  local teams={{{species="ONE"},{species="TWO"}},{{species="ONE"}}}
+  game.save.hallOfFame=teams
+  local pc=setmetatable({screenId="LeaguePC",game=game,teamIndex=1,monIndex=1,
+    teams=teams,sprites={ONE=false,TWO=false}},require("src.ui.LeaguePC"))
+  uiFrame(pc)
+  return pc
+end
+test("League PC advances through members, teams and exit",function()
+  local pc=leaguePC()
+  assert(clickUI(80,72)); eq(pc.monIndex,2); eq(pc.teamIndex,1)
+  assert(clickUI(80,72)); eq(pc.monIndex,1); eq(pc.teamIndex,2)
+  assert(clickUI(80,72)); eq(game.stack:top(),ow)
+end)
+test("League PC right-click exits early",function()
+  local pc=leaguePC()
+  assert(clickUI(80,72,2)); eq(game.stack:top(),ow); eq(pc.monIndex,1)
+end)
+for _, change in ipairs({"team","member","record","save","handler"}) do
+  test("pending League PC click stops at a changed "..change,function()
+    local pc=leaguePC()
+    assert(uiPointer("pressed",320,174))
+    uiPointer("released",320,174)
+    if change=="team" then pc.teamIndex=2
+    elseif change=="member" then pc.monIndex=2
+    elseif change=="record" then pc.teams[1][1]={species="TWO"}
+    elseif change=="save" then game.save.hallOfFame={}
+    else pc.update=noop end
+    tick(); eq(pc.monIndex,change=="member" and 2 or 1)
+    eq(pc.teamIndex,change=="team" and 2 or 1); eq(game.stack:top(),pc)
+    if change=="handler" then eq(clickUI(80,72),false) end
+  end)
+end
 test("caught Pokedex data page click sends A to advance and close it",function()
   local DexEntryMenu=require("src.ui.DexEntryMenu")
   local advanced=false
@@ -900,6 +1368,15 @@ test("physical input wins over a pending click",function()
   game.input:sourcePress("up","keyboard:up")
   tick(2); assert(not picked); assert(game.input:isDown("up"))
   game.input:sourceRelease("up","keyboard:up")
+end)
+test("a quick keyboard B wins over a queued mouse confirmation",function()
+  local picked,cancelled=false,false
+  local menu=Menu.new(game,{{label="YES",onSelect=function() picked=true end}},
+    {tx=0,ty=0,tw=20,onCancel=function() cancelled=true end})
+  uiFrame(menu)
+  uiPointer("pressed",152,66); uiPointer("released",152,66)
+  game.input:keypressed("x"); game.input:keyreleased("x")
+  tick(); assert(cancelled and not picked); assert(not game.input:wasPressed("a")); noHold()
 end)
 test("action dock reserves space without covering dialogue",function()
   local result=hooks:call("render.viewport",function()
@@ -926,6 +1403,96 @@ test("disabling mouse UI cancels queued dock actions",function()
   drawDock(); clickDock(3); options.mouse_ui=false; tick(2)
   eq(game.stack:top(),ow); noHold()
 end)
+do
+  -- Use the real poll-before-input order. The transport and the offered
+  -- parties stay in the fixture, and no exchange can commit here.
+  local LinkState=assert(load([[
+    local Strings = require("src.core.Strings")
+    local LinkState = {}; LinkState.__index = LinkState
+  ]] .. TRADE_INPUT_SOURCE .. [[
+    function LinkState:update() self:updateTrade(self.game.input) end
+    function LinkState:exitWith() self.exited=true end
+    return LinkState
+  ]]))()
+  package.loaded["src.link.LinkState"]=LinkState
+  local function offer(stage)
+    game.save.party={{species="MAGIKARP"},{species="PSYDUCK"}}
+    local net={incoming={},outgoing={}}
+    function net:poll() local messages=self.incoming; self.incoming={}; return messages end
+    function net:send(msg) table.insert(self.outgoing,msg) end
+    local trade={stage=stage,party=game.save.party,theirParty={{species="KADABRA"},{species="MACHOKE"}}}
+    if stage=="confirming" or stage=="waitPick" then trade.myPick=1 end
+    if stage=="confirming" then trade.theirPick=1 end
+    function trade:handle(msg)
+      assert(msg.type=="pick" and self.stage=="waitPick")
+      self.theirPick=msg.index
+      self.stage="confirming"
+    end
+    function trade:confirm(ok) return {type="confirm",ok=ok} end
+    function trade:canPick() return true end
+    function trade:pick(i) self.myPick=i; return {type="pick",index=i} end
+    local link=setmetatable({game=game,stage="trade",index=1,theirIndex=1,
+      side="mine",net=net,trade=trade},LinkState)
+    uiFrame(link)
+    return link,trade,net
+  end
+  local function tap(i)
+    assert(clickDock(i)); clickDock(i,"released")
+  end
+  test("click on waiting screen cannot confirm an offer arriving in the same tick",function()
+    local link,trade,net=offer("waitPick")
+    drawDock()
+    net.incoming={{type="pick",index=1}}
+    tap(1); tick(2)
+    eq(trade.stage,"confirming"); eq(link.confirmed,nil); eq(#net.outgoing,0)
+    drawDock(); tap(1); tick(2)
+    eq(link.confirmed,true); eq(#net.outgoing,1)
+    eq(net.outgoing[1].type,"confirm"); eq(net.outgoing[1].ok,true)
+  end)
+  test("dock Back remains available while waiting for a trade partner",function()
+    local link,_,net=offer("waitPick")
+    drawDock(); tap(2); tick(2)
+    assert(link.exited); eq(net.outgoing[1].type,"bye")
+  end)
+  for name,change in pairs({
+    ["selected slot"]=function(s,t) t.myPick=2 end,
+    ["partner pick"]=function(s,t) t.theirPick=2 end,
+    ["outgoing member"]=function(s,t) t.party[1]={species="MAGIKARP"} end,
+    ["incoming member"]=function(s,t) t.theirParty[1]={species="KADABRA"} end,
+    ["incoming species"]=function(s,t) t.theirParty[1].species="MACHOKE" end,
+    ["outgoing nickname"]=function(s,t) t.party[1].nickname="GOLD" end,
+    ["party list"]=function() game.save.party={{species="MAGIKARP"}} end,
+    ["offer phase"]=function(s,t) t.stage="picking" end,
+    ["connection"]=function(s) s.net={poll=function() return {} end,send=noop} end,
+  }) do
+    test("queued trade confirmation cancels on changed "..name,function()
+      local link,trade,net=offer("confirming")
+      drawDock(); tap(1)
+      change(link,trade)
+      tick(); assert(not game.input:wasPressed("a")); eq(#net.outgoing,0)
+      eq(link.confirmed,nil); eq(link.pickChoice,nil); noHold()
+    end)
+  end
+  test("a trade stats click cannot turn into a pick before input dispatch",function()
+    local link,trade,net=offer("picking")
+    drawDock(); tap(1); tick(2); eq(link.pickChoice,1)
+    drawDock(); tap(1); link.pickChoice=2
+    tick(2); eq(trade.myPick,nil); eq(#net.outgoing,0)
+    drawDock(); tap(1); tick(2); eq(trade.myPick,1); eq(net.outgoing[1].type,"pick")
+  end)
+  test("dock still opens local trade stats with no eligible partners",function()
+    local link,trade=offer("picking")
+    trade.theirParty={}
+    drawDock(); tap(1); tick(2)
+    eq(link.pickChoice,1)
+  end)
+  test("a stale trade selection cannot become a confirmation before the next draw",function()
+    local link,trade,net=offer("picking")
+    drawDock()
+    trade.stage,trade.myPick,trade.theirPick="confirming",1,1
+    tap(1); tick(2); eq(link.confirmed,nil); eq(#net.outgoing,0)
+  end)
+end
 local function catchingFixture()
   local c={cancelled=0,cycled=0,mod={}}
   c.catchInput={reset=function(_,_,cancel) if cancel then c.cancelled=c.cancelled+1 end end}
@@ -995,6 +1562,75 @@ local function battleFixture(phase, wide)
   uiFrame(state)
   return state
 end
+-- Run the engine's real bag, item classification and consumption. Stop at
+-- throwBall here. The extended playthrough verifies the actual catch.
+local function battleBag(order,amount)
+  local battle=battleFixture("messages")
+  battle.kind, battle.waitingUI = "wild", true
+  battle.enemy={mon={species="ONE"}}
+  battle.thrown={}
+  function battle:throwBall(id) self.thrown[#self.thrown+1]=id end
+  game.data.items,game.save.inventory={},{}
+  game.save.bagOrder=order or {"POKE_BALL","GREAT_BALL"}
+  for _,id in ipairs(game.save.bagOrder) do
+    game.data.items[id]={name=id}
+    game.save.inventory[id]=amount or (id=="POKE_BALL" and 2 or 1)
+  end
+  local bag=require("src.ui.BagMenu").new(game,{battle=battle})
+  uiFrame(bag)
+  return battle,bag
+end
+test("the battle bag throws exactly one selected ball and removes its last copy",function()
+  local battle=battleBag()
+  assert(clickUI(56,50)); tick(4)
+  eq(game.stack:top(),battle); eq(#battle.thrown,1); eq(battle.thrown[1],"GREAT_BALL")
+  eq(game.save.inventory.GREAT_BALL,nil); eq(game.save.inventory.POKE_BALL,2)
+  eq(#game.save.bagOrder,1); eq(game.save.bagOrder[1],"POKE_BALL"); noHold()
+end)
+local ballTypes={"POKE_BALL","GREAT_BALL","ULTRA_BALL","MASTER_BALL"}
+for _,amount in ipairs({1,2,99}) do
+  for slot,id in ipairs(ballTypes) do
+    test("selecting "..id.." from a stack of "..amount.." consumes only that ball",function()
+      local order={}
+      for i,key in ipairs(ballTypes) do order[i]=key end
+      local battle,bag=battleBag(order,amount)
+      -- Fourth row is lookahead only until the native cursor scrolls.
+      assert(not clickUI(56,84)); eq(#battle.thrown,0)
+      if slot==4 then game:wheelmoved(0,-3); tick(10); eq(bag.scroll,1) end
+      assert(clickUI(56,36+(slot-bag.scroll-1)*16)); tick(6)
+      eq(#battle.thrown,1); eq(battle.thrown[1],id); eq(game.stack:top(),battle)
+      eq(game.save.inventory[id] or 0,amount-1)
+      eq(#game.save.bagOrder,amount==1 and 3 or 4)
+      for _,other in ipairs(ballTypes) do
+        if other~=id then eq(game.save.inventory[other],amount) end
+      end
+      noHold()
+    end)
+  end
+end
+for _,cancel in ipairs({"right-click","CANCEL row"}) do
+  test("leaving the battle bag by "..cancel.." keeps every ball",function()
+    local battle=battleBag()
+    if cancel=="right-click" then assert(clickUI(56,50,2)) else assert(clickUI(56,66)) end
+    eq(game.stack:top(),battle); eq(#battle.thrown,0)
+    eq(game.save.inventory.GREAT_BALL,1); eq(game.save.inventory.POKE_BALL,2)
+  end)
+end
+for _,reason in ipairs({"changed opponent","trainer battle","demo","bag reorder","ball removed"}) do
+  test("queued ball click cancels on "..reason,function()
+    local battle,bag=battleBag()
+    assert(uiPointer("pressed",80+56*3,30+50*2))
+    uiPointer("released",80+56*3,30+50*2)
+    if reason=="changed opponent" then battle.enemy.mon={species="ONE"}
+    elseif reason=="trainer battle" then battle.kind="trainer"
+    elseif reason=="demo" then battle.demo=true
+    elseif reason=="bag reorder" then bag.swapIndex=1
+    else require("src.inventory.Bag").remove(game.save,"GREAT_BALL",1) end
+    local remaining=game.save.inventory.GREAT_BALL
+    tick(3); eq(#battle.thrown,0); eq(game.stack:top(),bag); eq(bag.index,1)
+    eq(game.save.inventory.GREAT_BALL,remaining); eq(game.save.bagOrder[1],"POKE_BALL"); noHold()
+  end)
+end
 for index, command in ipairs({"fight","party","item","run"}) do
   test("classic battle click dispatches native "..command,function()
     local state=battleFixture()
@@ -1026,6 +1662,33 @@ test("hidden battle commands have no ghost click targets",function()
   local state=battleFixture()
   hooks:wrap("battle.bottom_ui_visible",function() return false end,1000)
   render(); clickUI(80,114); eq(state.chosen,nil)
+end)
+for _,reason in ipairs({"hidden","changed battler","changed opponent","Safari mode"}) do
+  test("queued battle command cancels on "..reason,function()
+    local state=battleFixture()
+    state.enemy={mon={species="ONE"}}
+    render()
+    assert(uiPointer("pressed",80+128*3,30+114*2))
+    if reason=="hidden" then
+      hooks:wrap("battle.bottom_ui_visible",function() return false end,1000)
+    elseif reason=="changed battler" then state.player.mon={hp=15}
+    elseif reason=="changed opponent" then state.enemy.mon={species="ONE"}
+    else state.safari={balls=10} end
+    tick(2); eq(state.chosen,nil); eq(state.menuIndex,1); noHold()
+  end)
+end
+test("known battle grid obeys the original visibility hook and yields when Kanto Gear loads",function()
+  local state=battleFixture()
+  registry.Gen1BattleUI={exports={owns=function() return true end,
+    geometry={classic={boxW=4,boxH=2,boxes={{1,10},{5,10},{1,12},{5,12}}}}}}
+  hooks:wrap("battle.bottom_ui_visible",function(next,s) next(s); return false end,100)
+  render()
+  assert(uiPointer("pressed",80+48*3,30+84*2))
+  uiPointer("released",80+48*3,30+84*2)
+  registry.kanto_gear={exports={}}
+  tick(2); eq(state.chosen,nil)
+  registry.kanto_gear=nil; render()
+  assert(clickUI(48,84)); eq(state.chosen,"party"); noHold()
 end)
 test("old-man demonstration ignores direct battle clicks",function()
   local state=battleFixture()
@@ -1211,6 +1874,8 @@ for _,style in ipairs({"native","modern","wild"}) do
     cursor=function(s) s.subIndex=2 end,
     closed=function(s) s.submenu=nil end,
     phase=function(s) s.battle.phase="menu" end,
+    opponent=function(s) s.battle.enemy={mon={}} end,
+    lead=function(s) s.battle.player.mon=s.party[2] end,
     callback=function(s) s.onSwitch=function() error("stale callback") end end,
     physical=function() game.input:sourcePress("left","keyboard") end,
     focus=function() uiPointer("cancelled",0,0) end,
@@ -1238,6 +1903,23 @@ for _,style in ipairs({"native","modern","wild"}) do
     else clickUI(40,style=="wild" and 44 or 28) end
     eq(result.calls,1); eq(result.mon,state.party[2]); assert(not state.submenu)
   end)
+  for _, change in ipairs({"incoming opponent","trainer slot","battle result"}) do
+    test(style.." free switch cancels on changed "..change,function()
+      local state,result=partyFixture(style,{forceSwitch=true})
+      local battle=state.battle
+      battle.enemyIndex=2
+      battle.enemyParty={{},{},{}}
+      render()
+      local x=style=="modern" and 120 or 40
+      local y=style=="modern" and 30 or style=="wild" and 44 or 28
+      assert(uiPointer("pressed",80+x*3,30+y*2))
+      uiPointer("released",80+x*3,30+y*2)
+      if change=="incoming opponent" then battle.enemyParty[2]={}
+      elseif change=="trainer slot" then battle.enemyIndex=3
+      else battle.result="win" end
+      tick(2); eq(result.calls,0); eq(game.stack:top(),state)
+    end)
+  end
 end
 test("unknown party redraw does not receive guessed native popup targets",function()
   local state,result=partyFixture("native")
@@ -1303,6 +1985,15 @@ test("new gesture and input behaviors are opt-in",function()
     eq(options[key],false)
   end
   eq(options.wheel_lists,true,"wheel navigation is enabled by default")
+end)
+test("quantity hint shows the wheel only while mouse scrolling is available",function()
+  local box=QuantityBox.new(game,{max=5,unitPrice=200})
+  uiFrame(box); drawDock()
+  assert(hasText("Scroll") and hasText("price"))
+  draws.text={}; options.wheel_lists=false; render(); drawDock()
+  assert(not hasText("Scroll") and hasText("UP/DOWN"))
+  draws.text={}; options.wheel_lists=true; box.onWheelMoved=noop; render(); drawDock()
+  assert(not hasText("Scroll") and hasText("UP/DOWN"))
 end)
 test("guide key can be changed without claiming the old binding",function()
   options.guide_key="h"
@@ -1485,12 +2176,37 @@ test("wheel fractional events accumulate without changing zoom or confirming",fu
   game:wheelmoved(0,-0.4); tick(); eq(menu.index,1)
   game:wheelmoved(0,-0.6); tick(2); eq(menu.index,2)
 end)
+test("ten fractional trackpad events produce exactly one step in either direction",function()
+  local menu=wheelFixture()
+  for _,dir in ipairs({-1,1}) do
+    for i=1,9 do game:wheelmoved(0,dir*0.1) end
+    tick(2); eq(menu.index,dir==-1 and 1 or 2)
+    game:wheelmoved(0,dir*0.1); tick(3)
+    eq(menu.index,dir==-1 and 2 or 1)
+  end
+  noHold()
+end)
 test("separate wheel notches receive distinct native key presses",function()
   local menu=wheelFixture()
   game:wheelmoved(0,-1); tick(); eq(menu.index,2)
   game:wheelmoved(0,-1); tick(); eq(menu.index,2)
   tick(2); eq(menu.index,3); noHold()
 end)
+for _,reason in ipairs({"outside", "disabled", "focus", "new handler", "quick key"}) do
+  test("leaving wheel navigation clears both whole and partial notches on "..reason,function()
+    local menu=wheelFixture()
+    game:wheelmoved(0,-3.5); tick(); eq(menu.index,2)
+    if reason=="outside" then uiPointer("moved",900,700,1,true)
+    elseif reason=="disabled" then options.wheel_lists=false
+    elseif reason=="focus" then game.input:reset(); game:cancelPointers()
+    elseif reason=="new handler" then menu.onWheelMoved=noop
+    else game.input:keypressed("left"); game.input:keyreleased("left") end
+    tick(6); eq(menu.index,2)
+    menu.onWheelMoved=nil; options.wheel_lists=true; uiPointer("moved",100,100)
+    game:wheelmoved(0,-0.5); tick(2); eq(menu.index,2)
+    game:wheelmoved(0,-0.5); tick(2); eq(menu.index,3); noHold()
+  end)
+end
 test("physical input clears fractional wheel intent as well as whole steps",function()
   local menu=wheelFixture()
   game:wheelmoved(0,-0.5)
@@ -1543,6 +2259,11 @@ test("early battle click waits for the native prompt and fires once",function()
   local state=bufferedMessage(4)
   assert(state.current); tick(5); eq(state.current,nil)
   tick(3); assert(not game.input:wasPressed("a")); noHold()
+end)
+test("released early clicks cannot survive focus recovery without a live pointer",function()
+  local state=bufferedMessage(5)
+  game.input:reset(); game:cancelPointers()
+  tick(10); assert(state.current); noHold()
 end)
 test("early click lifetime follows real time under fast-forward",function()
   game.logicSpeed=function() return 4 end
@@ -1638,6 +2359,29 @@ test("disabled Wilds slots explain requirements without sending game input",func
   drawDock(); assert(hasText("requires Wilds")); noHold()
   eq(game.stack:top(),ow)
 end)
+test("a wild battle explains native catching without activating overworld throwing",function()
+  local state=battleFixture()
+  state.kind="wild"; game.save.inventory={POTION=1,POKE_BALL=3}
+  state.ballDef=function(_,id) return id=="POKE_BALL" and {} end
+  render(); drawDock()
+  assert(hasText("ITEM") and hasText("ball"))
+  draws.text={}; clickDock(11); clickDock(11,"released"); tick(2); drawDock()
+  assert(hasText("ITEM") and not hasText("requires Wilds"))
+  eq(state.chosen,nil); eq(game.save.inventory.POKE_BALL,3)
+  assert(clickUI(88,132)); eq(state.chosen,"item")
+end)
+for _,reason in ipairs({"trainer","demo","ghost","noCatch","safari","empty"}) do
+  test("no native ITEM catch hint for "..reason,function()
+    local state=battleFixture()
+    state.kind=reason=="trainer" and "trainer" or "wild"
+    if reason=="safari" then state.safari={balls=10}
+    elseif reason~="trainer" and reason~="empty" then state[reason]=true end
+    state.ballDef=function(_,id) return id=="GREAT_BALL" and {} end
+    game.save.inventory={GREAT_BALL=reason=="empty" and 0 or 1}
+    render(); drawDock()
+    assert(not hasText("ITEM"))
+  end)
+end
 for _, size in ipairs({"compact","comfortable","large"}) do
   for _, dimensions in ipairs({{960,720},{320,240},{640,480},{240,160}}) do
     test("dock "..size.." remains readable and bounded at "..dimensions[1].."x"..dimensions[2],function()
@@ -1676,6 +2420,13 @@ test("dock reports waiting and unsupported-screen contexts",function()
   ow.player.inputLocked=true; drawDock(); assert(hasText("Waiting"))
   ow.player.inputLocked=false
   uiFrame({custom=true}); drawDock(); assert(hasText("No direct-click adapter"))
+end)
+test("narrow dock clips localized menu hints on complete UTF-8 characters",function()
+  uiFrame(Menu.new(game,{{label=string.rep("é",18)}},{tx=0,ty=0,tw=20}))
+  uiPointer("moved",152,66)
+  hooks:call("render.viewport",noop,{width=320,height=240})
+  hooks:call("render.window",noop,game,{})
+  eq(#warnings,0); eq(#fontStack,0); assert(hasText("Choose é"))
 end)
 for _, inherited in ipairs({8,12,32,72}) do
   test("dock font is independent of inherited game font size "..inherited,function()

@@ -158,9 +158,24 @@ return function(mod)
     return horizontal, vertical
   end
 
-  local function manualInput(game)
-    for _, btn in ipairs({ "up", "down", "left", "right", "a", "b", "start", "select" }) do
-      if game.input:isDown(btn) then return true end
+  local buttons = {"up", "down", "left", "right", "a", "b", "start", "select"}
+  local function inputBusy(game, ignoreOwnHolds)
+    local input = game.input
+    -- Input:step still delivers a press released between polls. Yield to
+    -- that edge too, without consuming it or clearing another source.
+    if input.pressQueue then
+      for _, btn in ipairs(input.pressQueue) do
+        if not ignoreOwnHolds or not input:isDown(btn) then return true end
+      end
+    end
+    for _, btn in ipairs(buttons) do
+      if input:isDown(btn) then
+        local sources = input.sources and input.sources[btn]
+        if not ignoreOwnHolds or not sources or not next(sources) then return true end
+        for source in pairs(sources) do
+          if type(source) ~= "string" or not source:match("^mod:click_to_move:") then return true end
+        end
+      end
     end
     return false
   end
@@ -170,7 +185,7 @@ return function(mod)
     -- before the engine polls, so continuous walking has no neutral frame.
     release()
     if not pointer then return end
-    if not enabled("enabled") or not projectionOK() or manualInput(game) then
+    if not enabled("enabled") or not projectionOK() or inputBusy(game) then
       cancel()
       return
     end
@@ -364,18 +379,24 @@ return function(mod)
       local x, y = px + d[1], py + d[2]
       if map:inBounds(x, y) and hit(x * 16, y * 16, dir) and not ow:npcAtCell(x, y) then
         local sign = map:signAtCell(x, y)
-        if sign then
-          return action(dir, function()
-            return not ow:npcAtCell(x, y) and map:signAtCell(x, y) == sign
-          end, "Read sign")
+        local occupant = npcAt(x, y, d)
+        local tile = map.cellTile and map:cellTile(x, y)
+        local function sameCell()
+          return npcAt(x, y, d) == occupant and map:signAtCell(x, y) == sign
+            and (not map.cellTile or map:cellTile(x, y) == tile)
         end
+        if sign then return action(dir, sameCell, "Read sign") end
         -- Inspecting solid scenery uses A, not an event probe. The engine
         -- resolves PCs, shelves, doors, hidden items and script-owned objects.
         local function scenery()
-          return not ow:npcAtCell(x, y) and not map:isWalkableCell(x, y)
-            and not map:isWaterCell(x, y)
+          -- The indoor PC shares a tile ID with shore. Match the engine's
+          -- tileset gate before treating a solid cell as surfable water.
+          return not map:isWalkableCell(x, y)
+            and (not map:isWaterCell(x, y) or (ow.tilesetHasWater and not ow:tilesetHasWater()))
         end
-        if scenery() then return action(dir, scenery, "Inspect") end
+        if scenery() then
+          return action(dir, function() return sameCell() and scenery() end, "Inspect")
+        end
       end
     end
   end
@@ -478,7 +499,7 @@ return function(mod)
   local function beginSteering(game, ev)
     local ow = mod.world:overworld()
     if not enabled("enabled") or not ev.insideGame or not (ow and top(game) == ow and ow.player)
-        or ow.transitioning or ow.player.inputLocked or manualInput(game) then return false end
+        or ow.transitioning or ow.player.inputLocked or inputBusy(game) then return false end
     if not projectionOK() then return false end
     if not anchor or not finite(ev.gameX) or not finite(ev.gameY) then
       mod.log:warn("Hold to Move cannot start before a valid overworld frame.")
@@ -493,6 +514,7 @@ return function(mod)
     "@click_to_move/mouse_ui.lua"))()
   local ui = makeUI(mod, {
     cancel = cancel, steering = function() return pointer ~= nil end,
+    foreignInput = function(game) return inputBusy(game, true) end,
     enabled = enabled, top = top, interaction = interaction,
     guideVisible = guideVisible, toggleGuide = toggleGuide, hint = hint,
     option = function(key) return mod.options:get(key) end,

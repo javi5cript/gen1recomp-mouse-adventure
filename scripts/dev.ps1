@@ -6,11 +6,24 @@ param(
     [string]$GameDirectory,
     [ValidateSet('red', 'blue', 'yellow')]
     [string]$Game = 'yellow',
-    [switch]$AllGames
+    [switch]$AllGames,
+    [switch]$Extended,
+    [switch]$Progression,
+    [switch]$Safari,
+    [switch]$Trades,
+    [switch]$Fast
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($AllGames -and $Task -ne 'Smoke') { throw '-AllGames is only supported with -Task Smoke.' }
+if ($Extended -and $Task -ne 'Smoke') { throw '-Extended is only supported with -Task Smoke.' }
+if ($Progression -and $Task -ne 'Smoke') { throw '-Progression is only supported with -Task Smoke.' }
+if ($Safari -and $Task -ne 'Smoke') { throw '-Safari is only supported with -Task Smoke.' }
+if ($Trades -and $Task -ne 'Smoke') { throw '-Trades is only supported with -Task Smoke.' }
+if (([int]$Safari.IsPresent + [int]$Progression.IsPresent + [int]$Trades.IsPresent) -gt 1) {
+    throw 'Choose one of -Safari, -Progression or -Trades. Each continues its own fresh game.'
+}
+if ($Fast -and $Task -ne 'Smoke') { throw '-Fast is only supported with -Task Smoke.' }
 $root = Split-Path -Parent $PSScriptRoot
 $configPath = Join-Path $root '.dev.local.json'
 if (!$GameDirectory) {
@@ -171,8 +184,19 @@ $package = New-ModPackage
 if ($Task -eq 'Build') { return }
 if ($Task -eq 'Smoke') {
     $selection = if ($AllGames) { 'all' } else { $Game }
-    & node (Join-Path $root 'tests\opening\run.js') $exe $selection
-    if ($LASTEXITCODE -ne 0) { throw 'Opening smoke run failed; see its report under .dev-cache\smoke.' }
+    $scenario = if ($Progression) { 'progression' }
+                elseif ($Safari) { 'safari' }
+                elseif ($Trades) { 'trades' }
+                elseif ($Extended) { 'extended' }
+                else { 'opening' }
+    $speed = if ($Fast) { '10' } else { '1' }
+    # Run the exact archive we just built. A later edit or rebuild must not
+    # silently change the mod between Red, Blue and Yellow.
+    $runId = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH-mm-ss-fffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
+    $runRoot = Join-Path $cache "smoke\$runId"
+    [IO.Compression.ZipFile]::ExtractToDirectory($package, (Join-Path $runRoot 'package'))
+    & node (Join-Path $root 'tests\opening\run.js') $exe $selection $scenario $runRoot $speed
+    if ($LASTEXITCODE -ne 0) { throw 'Smoke run failed; see its report under .dev-cache\smoke.' }
     return
 }
 Install-Mod $package

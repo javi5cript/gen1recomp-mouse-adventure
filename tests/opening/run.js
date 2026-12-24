@@ -7,9 +7,18 @@ const luaparse = require('luaparse');
 const root = path.resolve(__dirname, '..', '..');
 const runtimeFiles = ['manifest.json', 'main.lua', 'mouse_ui.lua', 'mouse_targets.lua',
   'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'];
+const driverFiles = ['driver.lua', 'extended.lua', 'progression.lua', 'safari.lua', 'trades.lua', 'options.lua'];
+const routes = {
+  opening: { end: 'gary-battle-completed', minutes: 10 },
+  extended: { end: 'save-restored', minutes: 30 },
+  progression: { end: 'postgame-restored', minutes: 180, setup: 'native give/warp' },
+  safari: { end: 'safari-restored', minutes: 90, setup: 'one gate warp' },
+  trades: { end: 'trade-restored', minutes: 130, setup: 'native give and an in-memory link partner' },
+};
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-async function runGame(exe, game, runRoot) {
+async function runGame(exe, game, runRoot, scenario, speed) {
+  const { end, minutes, setup } = routes[scenario];
   const identity = `mouse-adventure-smoke-${game}-${crypto.randomUUID()}`;
   const isolated = path.join(process.env.APPDATA, identity);
   const output = path.join(runRoot, game);
@@ -36,27 +45,32 @@ async function runGame(exe, game, runRoot) {
   }
   const mod = path.join(isolated, 'mods', 'click_to_move');
   fs.mkdirSync(mod, { recursive: true });
-  for (const name of runtimeFiles) fs.copyFileSync(path.join(root, name), path.join(mod, name));
-  fs.copyFileSync(path.join(__dirname, 'options.lua'), path.join(isolated, 'options.lua'));
+  for (const name of runtimeFiles) fs.copyFileSync(path.join(runRoot, 'package', name), path.join(mod, name));
+  const driver = path.join(runRoot, 'driver');
+  fs.copyFileSync(path.join(driver, 'options.lua'), path.join(isolated, 'options.lua'));
   const metadata = {
-    game, identity, isolated, startedAt: new Date().toISOString(),
+    game, scenario, speed: Number(speed), identity, isolated, startedAt: new Date().toISOString(),
     engineSha256: sha256(exe),
+    driverFiles: Object.fromEntries(driverFiles.map(name => [name, sha256(path.join(driver, name))])),
     files: Object.fromEntries(runtimeFiles.map(name => [name, sha256(path.join(mod, name))])),
     cacheMarkerSha256: sha256(path.join(cache, 'rom-cache.complete')),
-    input: 'LOVE mouse callbacks; native POKEPORT_DRIVER; no gameplay-state writes',
+    input: setup
+      ? `LOVE mouse callbacks; ${setup} for isolated scenario setup only (see setup log)`
+      : 'LOVE mouse callbacks; native POKEPORT_DRIVER; no gameplay-state writes',
   };
   fs.writeFileSync(path.join(output, 'environment.json'), JSON.stringify(metadata, null, 2));
   const env = { ...process.env };
   // Inherited developer shortcuts must not skip startup or select real saves.
   for (const key of Object.keys(env)) if (/^POKEPORT_/i.test(key)) delete env[key];
   Object.assign(env, {
-    POKEPORT_DRIVER: path.join(__dirname, 'driver.lua'),
+    POKEPORT_DRIVER: path.join(driver, 'driver.lua'),
     POKEPORT_IDENTITY: identity,
     POKEPORT_VERSION: game,
-    POKEPORT_SPEED: '1',
+    POKEPORT_SPEED: speed,
+    MOUSE_ADVENTURE_SCENARIO: scenario,
     MOUSE_ADVENTURE_REPORT: path.join(output, 'result.json'),
   });
-  console.log(`SMOKE ${game}: isolated profile ${isolated}`);
+  console.log(`SMOKE ${game} (${scenario}, ${speed}x): isolated profile ${isolated}`);
   const log = fs.openSync(path.join(output, 'engine.log'), 'w');
   let code;
   try {
@@ -68,11 +82,11 @@ async function runGame(exe, game, runRoot) {
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill();
-      }, 600000);
+      }, minutes * 60000);
       child.once('error', error => { clearTimeout(timer); reject(error); });
       child.once('exit', status => {
         clearTimeout(timer);
-        if (timedOut) reject(new Error(`${game} exceeded 10 minutes; its isolated test process was stopped.`));
+        if (timedOut) reject(new Error(`${game} exceeded ${minutes} minutes; its isolated test process was stopped.`));
         else resolve(status);
       });
     });
@@ -87,7 +101,30 @@ async function runGame(exe, game, runRoot) {
   }
   const result = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
   if (code !== 0 || result.status !== 'passed') {
-    throw new Error(`${game}: ${result.error || result.status}; report: ${reportFile}`);
+    const reason = code !== 0 ? `engine exited with code ${code}` : result.status;
+    throw new Error(`${game}: ${reason}${result.error ? ' ' + result.error : ''}; report: ${reportFile}`);
+  }
+  if (result.game !== game || result.scenario !== scenario || result.speed !== Number(speed) ||
+      result.state?.stage !== 'complete' ||
+      result.milestones?.at(-1)?.name !== end) {
+    throw new Error(`The requested ${game} ${scenario} route did not reach ${end}. See ${reportFile}`);
+  }
+  for (const [i, checkpoint] of result.milestones.entries()) {
+    const name = String(i + 1).padStart(2, '0') + '-' + checkpoint.name + '.png';
+    if (!fs.statSync(path.join(output, 'screenshots', name), { throwIfNoEntry: false })?.size) {
+      throw new Error(`Missing screenshot for ${checkpoint.name}. See ${reportFile}`);
+    }
+  }
+  if (scenario === 'trades') {
+    if (result.trades?.earlyConfirm !== false || result.trades?.receipts?.length !== 4) {
+      throw new Error(`Missing trade checks in ${reportFile}`);
+    }
+    for (let i = 1; i <= 4; i++) {
+      for (const phase of ['received', 'evolved']) {
+        const file = path.join(output, `trade-${i}-${phase}.snapshot`);
+        if (!fs.statSync(file, { throwIfNoEntry: false })?.size) throw new Error(`Missing trade evidence: ${file}`);
+      }
+    }
   }
   console.log(`SMOKE ${game}: PASS (${result.milestones.length} milestones); ${reportFile}`);
   return result;
@@ -95,9 +132,10 @@ async function runGame(exe, game, runRoot) {
 
 (async () => {
   if (process.platform !== 'win32' || !process.env.APPDATA) throw new Error('Windows with APPDATA is required.');
-  const [exeArg, game = 'all'] = process.argv.slice(2);
-  if (!exeArg || !['all', 'red', 'blue', 'yellow'].includes(game)) {
-    throw new Error('Use scripts\\dev.ps1 -Task Smoke -AllGames (or -Game red|blue|yellow).');
+  const [exeArg, game = 'all', scenario = 'opening', snapshot, speed = '1'] = process.argv.slice(2);
+  if (!exeArg || !['all', 'red', 'blue', 'yellow'].includes(game) ||
+      !Object.hasOwn(routes, scenario) || !['1', '10'].includes(speed)) {
+    throw new Error('Use scripts\\dev.ps1 -Task Smoke -AllGames (or -Game red|blue|yellow) [-Extended|-Progression|-Safari|-Trades] [-Fast].');
   }
   const exe = fs.realpathSync(exeArg);
   for (const directory of [path.dirname(exe), process.cwd()]) {
@@ -105,17 +143,26 @@ async function runGame(exe, game, runRoot) {
       throw new Error('Portable mode bypasses save identity isolation. Use a non-portable game installation.');
     }
   }
-  for (const name of ['driver.lua', 'options.lua']) {
-    luaparse.parse(fs.readFileSync(path.join(__dirname, name), 'utf8'), { luaVersion: '5.1' });
-  }
-  const runRoot = path.join(root, '.dev-cache', 'smoke',
+  const runRoot = snapshot ? path.resolve(snapshot) : path.join(root, '.dev-cache', 'smoke',
     new Date().toISOString().replace(/[:.]/g, '-') + '-' + crypto.randomUUID().slice(0, 8));
-  fs.mkdirSync(runRoot, { recursive: true });
+  // Direct Node invocations still work from a checkout without a build.
+  if (!snapshot) {
+    const dest = path.join(runRoot, 'package');
+    fs.mkdirSync(dest, { recursive: true });
+    for (const name of runtimeFiles) fs.copyFileSync(path.join(root, name), path.join(dest, name));
+  }
+  const driver = path.join(runRoot, 'driver');
+  fs.mkdirSync(driver);
+  for (const name of driverFiles) {
+    const source = fs.readFileSync(path.join(__dirname, name));
+    luaparse.parse(source.toString('utf8'), { luaVersion: '5.1' });
+    fs.writeFileSync(path.join(driver, name), source);
+  }
   console.log(`SMOKE reports: ${runRoot}`);
   const results = [];
   for (const version of game === 'all' ? ['red', 'blue', 'yellow'] : [game]) {
     try {
-      results.push(await runGame(exe, version, runRoot));
+      results.push(await runGame(exe, version, runRoot, scenario, speed));
     } catch (error) {
       console.error(`SMOKE ${version}: FAIL: ${error.message}`);
       results.push({ game: version, status: 'failed', error: error.message });

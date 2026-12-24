@@ -10,6 +10,33 @@ return function(mod)
     local c = class(name)
     return getmetatable(s) == c and s.draw == c.draw
   end
+  local function quantityBox(s)
+    return type(s.qty) == "number" and type(s.max) == "number"
+      and native(s, "ui.QuantityBox") and s.update == class("ui.QuantityBox").update
+  end
+  -- The shop and PC factories wrap Menu.draw with a balance or box
+  -- overlay. Record their native instances so an unrelated renderer
+  -- cannot claim the same rows just by using the same screenId.
+  local decorated = setmetatable({}, {__mode="k"})
+  local function observeMenu(id)
+    local factory = class("ui." .. id)
+    local make = factory.new
+    function factory.new(...)
+      local s = make(...)
+      if getmetatable(s) == class("ui.Menu") then
+        decorated[s] = {id=id, draw=s.draw, update=s.update}
+      end
+      return s
+    end
+  end
+  observeMenu("ShopMenu")
+  observeMenu("BoxMenu")
+  local function menuRows(s)
+    if native(s, "ui.Menu") then return true end
+    local record = decorated[s]
+    return record and s.screenId == record.id and record.draw == s.draw
+      and record.update == s.update and getmetatable(s) == class("ui.Menu")
+  end
   local function exports(id)
     local found = mod.find(id)
     return found and found.exports
@@ -137,15 +164,65 @@ return function(mod)
     "closing", "modernPartySummary", "modernMoveDetail", "modernDexTabbed",
     "modernDexPage", "modernDexPages", "modernDexSource", "modernDexOwner",
     "modernDexAreaBridge", "nestSpecies", "fly", "locs", "flyMapIds",
-    "species", "descPage", "movePage", "modernInfoLines"}
+    "species", "descPage", "movePage", "modernInfoLines", "max", "unitPrice", "onDone",
+    "onChoose", "kind", "demo", "safari", "screenId", "swapIndex", "newMoveId"}
+  -- A menu can outlive the battle choice it was drawn for. SHIFT advances
+  -- enemyIndex before replacing the enemy on screen, so track both.
+  local function battleGuard(game, depth, battle)
+    local player, enemy = battle.player, battle.enemy
+    local lead, target = player and player.mon, enemy and enemy.mon
+    local phase, kind, demo = battle.phase, battle.kind, battle.demo
+    local roster, index = battle.enemyParty, battle.enemyIndex
+    local incoming = roster and roster[index]
+    local safari, ghost, noCatch = battle.safari, battle.ghost, battle.noCatch
+    local result, waiting = battle.result, battle.waitingUI
+    return function()
+      return game.stack.states[depth] == battle and battle.phase == phase
+        and battle.kind == kind and battle.demo == demo and battle.safari == safari
+        and battle.ghost == ghost and battle.noCatch == noCatch
+        and battle.result == result and battle.waitingUI == waiting
+        and battle.enemyParty == roster and battle.enemyIndex == index
+        and (not roster or roster[index] == incoming)
+        and battle.player == player and (not player or player.mon == lead)
+        and battle.enemy == enemy and (not enemy or enemy.mon == target)
+    end
+  end
+  local function ownerGuard(game, s)
+    local save = game.save
+    for depth, list in ipairs(game.stack.states or {}) do
+      if list.isBattle then
+        return battleGuard(game, depth, list)
+      end
+      -- Native PC rows store numeric slots. The list stays below the
+      -- action and confirmation screens during a transfer.
+      local deposit = list.kind == "pc_box_deposit"
+      if deposit or list.kind == "pc_box_withdraw" or list.kind == "pc_box_release" then
+        if not save then return function() return false end end
+        local function source()
+          if deposit then return save.party end
+          return save.boxes and save.boxes[save.currentBox]
+        end
+        local members, slots, index = source(), {}, list.index
+        if type(members) ~= "table" then return function() return false end end
+        for i, mon in ipairs(members) do slots[i] = mon end
+        return function()
+          if game.stack.states[depth] ~= list or (s ~= list and list.index ~= index)
+              or source() ~= members or #members ~= #slots then return false end
+          for i, mon in ipairs(slots) do if members[i] ~= mon then return false end end
+          return true
+        end
+      end
+    end
+  end
   local function context(game, s)
     local values, draw, update = {}, s.draw, s.update
     for i, key in ipairs(tokens) do values[i] = s[key] end
     local save = game.save
     local box = save and save.currentBox
+    local ownerValid = ownerGuard(game, s)
     return function()
       if not game.stack or game.stack:top() ~= s or game.save ~= save
-          or (save and save.currentBox ~= box)
+          or (save and save.currentBox ~= box) or (ownerValid and not ownerValid())
           or s.draw ~= draw or s.update ~= update then return false end
       for i, key in ipairs(tokens) do
         if s[key] ~= values[i] then return false end
@@ -157,21 +234,23 @@ return function(mod)
     local list = get()
     if type(list) ~= "table" then return function() return false end end
     local item, count = list[index], #list
-    local id, value, label, selectFn, action, move
+    local id, value, label, selectFn, action, move, quantity, price, cancel
     if type(item) == "table" then
       id, value, label, selectFn = item.id, item.value, item.label, item.onSelect
       action, move = item.action, item.move
+      quantity, price, cancel = item.count, item.price, item.cancel
     end
     return function()
       local now = get()
       if now ~= list or #now ~= count or now[index] ~= item then return false end
       return type(item) ~= "table" or
         (item.id == id and item.value == value and item.label == label
-          and item.onSelect == selectFn and item.action == action and item.move == move)
+          and item.onSelect == selectFn and item.action == action and item.move == move
+          and item.count == quantity and item.price == price and item.cancel == cancel)
     end
   end
 
-  local function collect(game, s)
+  local function collect(game, s, wheelEnabled)
     local entries = {}
     if not s or not game.stack or game.stack:top() ~= s then return entries, false end
     if game.save and game.save.generation == 2 then return entries, false end
@@ -186,9 +265,9 @@ return function(mod)
     end
     if demo and not ((s.isBattle and s.phase == "messages")
         or (s.boxTx and native(s, "render.TextBox"))) then return entries, false end
-    local same = context(game, s)
     observeWildMaps()
     observeDex(s)
+    local same = context(game, s)
     local function add(r, select, valid, button)
       if not r or r.w <= 0 or r.h <= 0 then return end
       entries[#entries+1] = {rect=r, action={button=button or "a",
@@ -203,7 +282,7 @@ return function(mod)
         if list[index] == nil then break end
         local valid = identity(get, index)
         local action = add(geometry(row, index), function() s[field] = index end,
-          function() return valid() and (not extra or extra()) end)
+          function() return valid() and (not extra or extra(index)) end)
         local item = list[index]
         if action then action.hint = "Choose " .. tostring(type(item) == "table"
           and (item.label or item.name or "item") or item) end
@@ -263,6 +342,52 @@ return function(mod)
       entries.hint = "Trainer card: click to return. Badges are display-only."
       add(rect(0, 0, 160, 144), nil)
       return entries, entries[#entries].action
+    end
+
+    -- The native ceremony only reads A between scrolls. The name and
+    -- banner share a phase, so a queued click must also match the slide.
+    local id = s.screenId
+    if id == "HallOfFame" or id == "Credits" or id == "LeaguePC" or id == "EvolutionState" then
+      local module = "ui." .. id
+      if not native(s, module) or s.update ~= class(module).update then return entries, false end
+      local full = rect(0, 0, 160, 144)
+      if id == "HallOfFame" then
+        if s.phase == "mons" and s.scrollX == 96 then
+          local index, banner = s.index, s.showHofBanner
+          local current = identity(function() return game.save.party end, index)
+          entries.hint = "Click to advance the Hall of Fame."
+          add(full, nil, function()
+            return s.index == index and s.scrollX == 96 and s.showHofBanner == banner and current()
+          end)
+        elseif s.phase == "player_stats" then
+          entries.hint = "Click to continue to the Pokedex rating."
+          add(full, nil)
+        else
+          entries.hint = "The Hall of Fame advances automatically."
+        end
+      elseif id == "Credits" then
+        if s.phase == "end_wait" then
+          entries.hint = "Click to return to the title screen."
+          add(full, nil)
+        else
+          entries.hint = "The credits advance automatically."
+        end
+      elseif id == "LeaguePC" then
+        local team, index = s.teamIndex, s.monIndex
+        local teams = s.teams
+        if teams and teams == game.save.hallOfFame and teams[team] and teams[team][index] then
+          local current = identity(function() return teams[team] end, index)
+          entries.hint = "Click for the next Hall of Fame entry. Right-click to exit."
+          add(full, nil, function()
+            return s.teams == teams and teams == game.save.hallOfFame and s.teamIndex == team
+              and s.monIndex == index and current()
+          end)
+        end
+      else
+        entries.hint = s.cancelable and not s.done and "Right-click during the flashing to cancel evolution."
+          or "Evolution advances automatically."
+      end
+      return entries, false
     end
 
     local wildMap = getmetatable(s) == class("ui.TownMap") and wildScreen(s, "area.lua")
@@ -628,13 +753,19 @@ return function(mod)
         end
         return s.phase == "moveSelect" or s.phase == "mimicSelect"
       end
-      underneath[s] = nil
-      local visible = s:bottomUIVisible()
-      local grid = featureExports("Gen1BattleUI")
       -- Kanto Gear may render the choices in a separate device. Its hidden
       -- upper UI must not leave live rectangles over the battle scene.
-      local gridOn = grid and grid.geometry and grid.owns and grid.owns(s)
-        and underneath[s] == true and not exports("kanto_gear")
+      local function battleLayout()
+        underneath[s] = nil
+        local visible = s:bottomUIVisible()
+        local grid = featureExports("Gen1BattleUI")
+        if grid and grid.geometry and grid.owns and grid.owns(s)
+            and underneath[s] == true and not exports("kanto_gear") then
+          return visible, grid
+        end
+        return visible
+      end
+      local visible, grid = battleLayout()
       local wide = s:wideLayout()
       if not ready() then
         local function dialogueReady()
@@ -663,11 +794,11 @@ return function(mod)
         end
         return entries, false
       end
-      if not visible and not gridOn then return entries, false end
+      if not visible and not grid then return entries, false end
       local phase, player, mimic = s.phase, s.player, s.mimicMoves
       local function targetRect(i)
         local col, row = (i-1)%2, math.floor((i-1)/2)
-        if gridOn then
+        if grid then
           local geometry = grid.geometry
           if not wide then
             local b = geometry.classic.boxes[i]
@@ -691,10 +822,20 @@ return function(mod)
         else return rect(40, 96+i*8, 112, 8) end
       end
       local function battleValid()
-        return ready() and s.phase == phase and s.player == player and s.mimicMoves == mimic
-          and s:wideLayout() == wide
+        if not ready() or s.mimicMoves ~= mimic or s:wideLayout() ~= wide then return false end
+        local nowVisible, nowGrid = battleLayout()
+        return nowVisible == visible and nowGrid == grid
       end
       if phase == "menu" then
+        if s.kind == "wild" and not grid and not s.safari and not s.noCatch and not s.ghost
+            and s.ballDef and game.save and game.save.inventory then
+          for id, count in pairs(game.save.inventory) do
+            if id ~= "SAFARI_BALL" and type(count) == "number" and count > 0 and s:ballDef(id) then
+              entries.catchHint = "To catch a wild Pokémon, click ITEM and choose a ball."
+              break
+            end
+          end
+        end
         for i = 1, 4 do add(targetRect(i), function() s.menuIndex = i end, battleValid) end
       else
         local get = function() return phase == "mimicSelect" and s.mimicMoves or (s.player and s.player.curMoves) end
@@ -705,13 +846,23 @@ return function(mod)
     end
 
     if s.pending ~= nil then return entries, false end
-    if s.tx and s.labels and native(s, "ui.ChoiceBox") then
+    if quantityBox(s) then
+      -- The native box has a single interior row, wider when a price is
+      -- displayed. Only confirm the quantity that the player actually saw.
+      local qty = s.qty
+      local x = s.unitPrice and 64 or 128
+      add(rect(x, 80, 152-x, 8), nil, function() return s.qty == qty end)
+      local scrollable = wheelEnabled and not s.onWheelMoved and not s.wheelmoved
+      entries.hint = (scrollable and "Scroll or use UP/DOWN. " or "Use UP/DOWN. ")
+        .. (s.unitPrice and "Click amount or price to confirm." or "Click amount to confirm.")
+    elseif s.tx and s.labels and native(s, "ui.ChoiceBox") then
       if not class("battle.UIVisibility").bottomVisible(s, false) then return entries, false end
       for i = 1, 2 do
         local labels, label = s.labels, s.labels[i]
         add(rect((s.tx+1)*8, (s.ty+s.firstItem+(i-1)*2)*8, (s.tw-2)*8, 8),
           function() s.index = i end,
-          function() return s.pending == nil and s.labels == labels and labels[i] == label end)
+          function() return s.pending == nil and s.labels == labels and labels[i] == label
+            and class("battle.UIVisibility").bottomVisible(s, false) end)
       end
     elseif s.boxTx and native(s, "render.TextBox") then
       local function ready()
@@ -726,7 +877,8 @@ return function(mod)
         entries.hint = "Continue: click to advance dialogue."
         local page, waiting, done, line, shown = s.pageIndex, s.waiting, s.done, s.lineIndex, s.shown
         add(rect(s.boxTx*8, s.boxTy*8, s.boxTw*8, s.boxTh*8), nil,
-          function() return ready() and s.pageIndex == page and s.waiting == waiting and s.done == done
+          function() return ready() and class("battle.UIVisibility").bottomVisible(s, true)
+            and s.pageIndex == page and s.waiting == waiting and s.done == done
             and s.lineIndex == line and s.shown == shown end)
         return entries, entries[#entries].action
       elseif (s.waiting or s.done) and not s.choice and not s.auto and not s.stay
@@ -738,7 +890,7 @@ return function(mod)
             and class("battle.UIVisibility").bottomVisible(s, true)
         end)
       end
-    elseif s.items and s.tx and native(s, "ui.Menu") then
+    elseif s.items and s.tx and menuRows(s) then
       local scroll, n = s.scroll or 0, math.min(s.maxVisible or #s.items, #s.items)
       rows(function() return s.items end, "index", scroll, n, function(row)
         local y = s.itemY and (s.ty+s.itemY+(row-1)*s.rowStep)*8
@@ -758,15 +910,32 @@ return function(mod)
       if knownBag and bag.icons and bag.mod.options:get("item_icons") ~= false then x = 24 end
       rows(function() return s.items end, "index", scroll, count, function(row)
         return rect(x, s.itemBox and (32+(row-1)*16) or (8+row*16), 152-x, s.itemBox and 16 or 8)
-      end, function() return not s.script and s.scroll == scroll
-        and s.modernBag == bag and (not bag or (bag.pocket == pocket and not bag.swapId)) end)
+      end, function(i)
+        if s.script or s.scroll ~= scroll or s.modernBag ~= bag then return false end
+        if bag then return bag.pocket == pocket and not bag.swapId end
+        local item = s.items[i]
+        if s.kind ~= "bag" or item.cancel then return true end
+        -- BagMenu caches its rows. Never confirm a stale stack after a
+        -- different input or mod consumed the item.
+        local inventory = game.save and game.save.inventory
+        local have = inventory and inventory[item.value]
+        return type(have) == "number" and have > 0 and (not item.count or item.count == have)
+      end)
     elseif s.mon and s.mon.moves and
         (native(s, "ui.MoveSelectMenu") or native(s, "ui.MoveLearnMenu")) then
       if s.selecting == false then return entries, false end
       local mon = s.mon
+      local members = game.save and game.save.party
+      local slot
+      for i, member in ipairs(members or {}) do
+        if member == mon then slot = i break end
+      end
       rows(function() return s.mon and s.mon.moves end, "index", 0, #mon.moves,
         function(row) return rect(40, (7+row)*8, 112, 8) end,
-        function() return s.mon == mon and s.selecting ~= false end)
+        function()
+          return s.mon == mon and s.selecting ~= false
+            and (not slot or (game.save.party == members and members[slot] == mon))
+        end)
     elseif s.items and native(s, "ui.PokedexMenu") then
       local scroll = s.scroll or 0
       rows(function() return s.items end, "index", scroll, s:rows(),
@@ -800,6 +969,12 @@ return function(mod)
   end
   local function scroll(game, s)
     if not s or s.onWheelMoved or s.wheelmoved then return end
+    if quantityBox(s) then
+      -- UP/DOWN changes qty via QuantityBox:update. Keep the native limit,
+      -- wrap and callback, and never queue a confirmation from the wheel.
+      if #collect(game, s) > 0 then return context(game, s) end
+      return
+    end
     if modernEntry(s) and s.modernDexTabbed and not s.modernMoveDetail then
       local same = context(game, s)
       local page = (s.modernDexPages or {})[s.modernDexPage or 1]
@@ -824,7 +999,7 @@ return function(mod)
     local recognized = s.modernPokedexUI or s.modernBag
       or s.modernDexOwner or wildScreen(s, "list.lua")
       or nativeSide(s)
-      or native(s, "ui.Menu") or native(s, "ui.ListMenu") or native(s, "ui.PokedexMenu")
+      or menuRows(s) or native(s, "ui.ListMenu") or native(s, "ui.PokedexMenu")
     if not recognized or s.modernDexSearchOpen or s.actions or s.script then return end
     local entries = collect(game, s)
     if #entries == 0 then return end

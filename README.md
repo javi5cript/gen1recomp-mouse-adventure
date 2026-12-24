@@ -29,6 +29,10 @@ not a standalone game.
 > complete. Experimental controls are opt-in; replacement UI compatibility
 > depends on the installed layout.
 
+**Development build.** This checkout fixes the bedroom PC and adds mouse
+controls for shops, quantities, Pokémon storage, the Hall of Fame and the
+end of the credits. The published v1.4.0 ZIP predates those changes.
+
 1. Save your progress and close the game.
 2. In the launcher, open **MODS -> Import mod .zip** and select
    `click_to_move-1.4.0.zip`.
@@ -60,7 +64,7 @@ Mouse Adventure in the mod manager. Leave saves, carts, and other mods alone.
 | Click a menu row or battle choice | Select and confirm |
 | Click during a waiting dialogue prompt | Advance text |
 | Hover a supported choice | Highlight its clickable area |
-| Mouse wheel | Scroll a supported list or change supported Pokedex tabs without confirming |
+| Mouse wheel | Scroll a list, adjust a quantity or change supported Pokedex tabs without confirming |
 | Right-click | Go back in menus, or cancel held steering |
 | G in the overworld | Hide or show the steering guide |
 
@@ -86,7 +90,8 @@ mod settings to choose its startup state. You can also
 choose H or J and click **GUIDE** in the dock footer. The key only works in the
 overworld and yields to custom Game Boy key bindings.
 
-Keyboard/controller input takes priority. Touch steering also works outside
+Keyboard/controller input takes priority, even for quick taps. Losing focus
+cancels queued clicks and scrolling. Touch steering also works outside
 the engine's virtual controls. Opening a menu or entering battle ends a hold;
 press again afterward. Door transitions and scripts pause movement. Release
 or lose window focus to cancel it.
@@ -102,9 +107,23 @@ unchanged.
 menu, bag and Pokedex lists while the cursor is inside the game view. Enable
 it in mod settings if you previously switched it off. Scrolling never
 confirms or activates an item. Overworld wheel zoom is unchanged. Battle
-choices, naming, PC and party screens still use clicks or dock arrows.
+choices, naming, Pokemon storage grids and party screens still use clicks
+or dock arrows.
 On supported Modern Pokedex and Gen1Dex entries, the wheel scrolls notes or
 moves when available; otherwise it changes entry tabs.
+
+**Quantity prompts** (development build) support the wheel in native shops
+and item storage. Scroll up to increase the amount or down to decrease it.
+The amount wraps between one and the maximum, just like the dock arrows.
+Click the displayed quantity or price to confirm, or right-click to cancel.
+Moving the cursor out of the game view stops queued scrolling.
+
+**Catching a wild Pokémon.** Click **ITEM** during a wild battle and choose
+a ball from your bag. The game decides whether the catch succeeds. After
+catching a new species, click through the Pokédex entry, answer the nickname
+question and use **DONE** on the dock if you type a name. Open **MENU** and
+choose **POKéMON** to inspect or reorder the party. The separate **HOLD:
+THROW** control is for Wilds of Kanto's overworld catching.
 
 **EARLY DIALOGUE CLICK** retains one click for up to 0.35 seconds while a
 visible dialogue/battle prompt or post-catch Pokedex cry finishes waiting.
@@ -166,11 +185,17 @@ buttons in place but disabled when catching is unavailable.
 | Overworld | Adjacent NPCs, item balls, signs and solid scenery; NPCs across one counter |
 | Startup | Intro/title screens, main-menu rows and Continue info box |
 | Native menus and confirmations | Visible rows, YES/NO, scrolled lists |
+| Native quantity prompts (development build) | Click the amount or total price to confirm, right-click to cancel |
 | Dialogue | Ready text pages, including battle messages |
 | Native battles | Command and move choices, Safari and Mimic, level-up stats, classic and wide layouts |
+| Evolution | Right-click during the flashing to cancel a level evolution. Stone and trade evolutions finish automatically. |
+| Native trades (development build) | Use dock arrows to inspect both parties. CONFIRM waits for a visible offer and shows both species. BACK cancels before acceptance. |
+| Hall of Fame (development build) | Click a settled entry, banner or trainer stats to advance. In the League PC, click for the next entry or right-click to exit. |
+| Credits (development build) | Click THE END when the game is ready to return to the title. |
 | Party | Native rows and recognized Modern Party cards/submenus; native and Gen1Party SWITCH / STATS / CANCEL popups |
 | Pokemon stats | Click native summary pages to advance/return; recognized Modern Party summaries also support move cards and details |
-| PC | Recognized Modern PC slots, actions and box picker |
+| Native shop and PC (development build) | BUY, SELL, QUIT, item storage, the Pokémon storage menu, deposit and withdrawal lists |
+| Modern PC | Recognized slots, actions and box picker |
 | Pokedex | Native and recognized Modern Pokedex lists; post-catch data pages; DATA / CRY / AREA menus and recognized Gen1Dex lists/entries |
 | Area map | Native map dismissal; recognized Gen1Dex hints/location controls and right-click to return |
 | Trainer/badges | Click to close the native trainer card; badges remain display-only |
@@ -199,7 +224,7 @@ early-click behaviors default to OFF.
 | GUIDE HOTKEY | ON | Enables the configured guide key in the overworld |
 | GUIDE KEY | G | Choose G, H or J; native Game Boy bindings retain priority |
 | DOCK SIZE | COMPACT | Compact, comfortable or large buttons and text |
-| WHEEL NAVIGATION | ON | Scroll through supported lists without confirming |
+| WHEEL NAVIGATION | ON | Scroll lists, adjust quantities and change supported tabs without confirming |
 | EARLY DIALOGUE CLICK | OFF | Remember one early click briefly while a visible prompt waits |
 | TILT/VOXEL CLICK VS HOLD | OFF | Release to interact; hold or drag to steer |
 | PROJECTED PLAYER ANCHOR | OFF | Steer relative to the rendered player in tilt/voxel views (experimental) |

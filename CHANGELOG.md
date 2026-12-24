@@ -3,6 +3,62 @@
 All notable changes to Mouse Adventure (`click_to_move`) are recorded here.
 This project follows the pre-2.0 Gen1Recomp mod conventions.
 
+## Unreleased
+
+### Added
+
+- Use the wheel to adjust native shop and storage quantities. Click the
+  amount or price to confirm. The game still handles limits and cancellation.
+- Click or scroll the native Poké Mart's BUY, SELL and QUIT choices and the
+  main Pokémon storage menu. Pending deposits, withdrawals and releases
+  cancel if another Pokémon takes the selected slot.
+- The dock explains how to throw a ball from ITEM in an eligible wild
+  battle, including when hovering over disabled overworld throw controls.
+- Add `-Task Smoke -Extended` for a mouse-only route through Oak's parcel,
+  shopping, escaping, Potion use, catching and naming a wild Pokémon, party
+  management, healing, PC transfers and reloading an isolated save.
+- Add `-Task Smoke -Progression` for evolution, all eight Gym Leaders,
+  badge-gated Surf, the Elite Four, Champion, Hall of Fame, credits,
+  postgame storage and save checks in isolated profiles. The test log
+  distinguishes setup commands from rewards earned in play.
+- Add `-Task Smoke -Safari` for gate fees, all four Safari commands, wild
+  captures, early exit, low-funds admission and a save reload.
+- Add `-Task Smoke -Trades` for offline trade offers, cancellation, all
+  four trade evolutions and the autosaves on receipt and after evolution.
+- Click through native Hall of Fame entries and trainer stats, return from
+  THE END and browse the League PC. The dock also explains when a
+  right-click can cancel evolution.
+- Add `-Fast` for opt-in smoke-test fast-forward. The driver samples
+  movement every tick and waits for a draw before clicking menu rows.
+
+### Fixed
+
+- Clicking the bedroom PC now opens it. The mod checks whether the tileset
+  supports water before treating an indoor object as shoreline.
+- Quick keyboard and controller taps take priority over mouse input. Focus
+  loss clears queued clicks and wheel steps even after the button is up.
+- Queued clicks cancel when scenery changes, a prompt disappears or a
+  battle command would act on a different target or layout. Right-clicking
+  over the dock also cancels a pending turn and interaction.
+- A pending native bag click cancels if the item count, reorder mode or
+  battle changes before the game reads the click.
+- A queued switch cancels if the incoming opponent changes. Move replacement
+  clicks cancel if the game changes the offered move or party slot.
+- A dock click while waiting for a trading partner can no longer accept
+  an unseen offer on the same tick. The dock shows both species before
+  confirmation and drops a queued click if the offer changes.
+- Fractional wheel events add up reliably. Leaving the game view, switching
+  wheel handlers or disabling navigation discards unprocessed scrolling.
+- Narrow dock hints keep UTF-8 characters intact when shortening labels.
+- The opening test holds movement through the exit mat, uses the native
+  battle menu and dismisses level-up cards. It checks mouse wheel input,
+  direct quantity confirmation and the Yellow catch prompt.
+- The extended route steers around the wandering youngster on Route 1
+  and visits the nurse when repeated catch attempts leave the starter
+  low on HP.
+- Smoke runs use one copy of the built ZIP contents and test scripts across
+  all games. A missing final checkpoint or screenshot fails the run.
+
 ## 1.4.0 - public beta - 2026-09-08
 
 ### Added

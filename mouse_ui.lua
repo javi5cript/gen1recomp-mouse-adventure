@@ -17,6 +17,10 @@ return function(mod, movement)
   local api = {}
 
   local function active() return movement.enabled("mouse_ui") end
+  local foreignInput = movement.foreignInput
+  local function clearWheel()
+    wheel, wheelState, wheelRemainder = nil, nil, 0
+  end
   local function top(game) return movement.top(game) end
   local function sameContext(action, game)
     return action and action.state and action.state == top(game)
@@ -43,11 +47,22 @@ return function(mod, movement)
   function api.reset()
     releaseTokens(pulse)
     stopHold(true)
-    pending, pulse, capture, frame, deferred, wheel = nil, nil, nil, nil, nil, nil
-    wheelRemainder, wheelState, insideGame = 0, nil, false
+    pending, pulse, capture, frame, deferred = nil, nil, nil, nil, nil
+    clearWheel()
+    hoverX, hoverY, insideGame = nil, nil, false
     presentedUI = nil
     notice, noticeTicks, gameHoverX, gameHoverY = nil, nil, nil, nil
     buttons = {}
+  end
+  -- Focus, visibility and input recovery cancel only *live* pointers in
+  -- the engine. A wheel burst or an already released click gets no event.
+  local cancelPointers = Game.cancelPointers
+  if type(cancelPointers) == "function" then
+    function Game:cancelPointers(...)
+      movement.cancel()
+      api.reset()
+      return cancelPointers(self, ...)
+    end
   end
   local function busy(game)
     local state = top(game)
@@ -62,25 +77,13 @@ return function(mod, movement)
     end
     return false
   end
-  local function foreignInput(game)
-    for _, key in ipairs({"up","down","left","right","a","b","start","select"}) do
-      if game.input:isDown(key) then
-        local sources = game.input.sources and game.input.sources[key]
-        if not sources then return true end
-        for source in pairs(sources) do
-          if type(source) ~= "string" or not source:match("^mod:click_to_move:") then return true end
-        end
-      end
-    end
-    return false
-  end
   local function schedule(game, action)
     movement.cancel()
     stopHold(true)
     if busy(game) then tell("Wait for the current action to finish."); return end
     if foreignInput(game) then tell("Release keyboard/controller buttons first."); return end
     if pending then return end
-    wheel = nil
+    clearWheel()
     action.state, action.mode, action.phase = top(game), top(game).mode, top(game).phase
     action.ticks, action.time = 0, 0
     pending = action
@@ -97,6 +100,13 @@ return function(mod, movement)
   end
   local function owns(ev)
     return capture and ev.id == capture.id and ev.source == capture.source
+  end
+  local function back(game, ev)
+    local cancelling = movement.steering() or (pending and pending.direction)
+    pending = nil
+    if cancelling then movement.cancel() else schedule(game, {button="b"}) end
+    claim(ev)
+    return true
   end
 
   local function observeRenderer(game)
@@ -168,8 +178,9 @@ return function(mod, movement)
     end
     if not active() then api.reset(); return next(game, dt) end
     local elapsed = dt / math.max(0.01, game.logicSpeed and game:logicSpeed() or 1)
-    if foreignInput(game) or (wheelState and not wheelState.valid()) then
-      wheel, wheelState, wheelRemainder = nil, nil, 0
+    if wheelState and (not movement.enabled("wheel_lists") or foreignInput(game)
+        or wheelState.state.onWheelMoved or wheelState.state.wheelmoved or not wheelState.valid()) then
+      clearWheel()
     end
     if deferred then
       deferred.time = deferred.time + elapsed
@@ -219,9 +230,8 @@ return function(mod, movement)
       end
     end
     if wheel then
-      if not movement.enabled("wheel_lists") or pending or held or not sameContext(wheel, game)
-          or busy(game) or foreignInput(game) or not wheel.valid() then
-        wheel = nil
+      if pending or held or not sameContext(wheel, game) or busy(game) then
+        clearWheel()
       elseif wheel.neutral then
         wheel.neutral = false
       else
@@ -230,6 +240,7 @@ return function(mod, movement)
         if wheel.count <= 0 then wheel = nil end
       end
     end
+    if not wheel and wheelRemainder == 0 then wheelState = nil end
     return next(game, dt)
   end, 2000)
 
@@ -284,6 +295,57 @@ return function(mod, movement)
     end
     for _, key in ipairs(keys) do held.tokens[#held.tokens+1] = mod.input:press(game, key) end
   end
+  -- LinkState polls the peer before reading A. An A sent from "Waiting
+  -- for them..." can otherwise accept an offer that arrives in that tick.
+  -- Bind CONFIRM to the choice and party members in the rendered frame.
+  local function tradeConfirm(game, state, action)
+    if not (state and state.updateTrade and getmetatable(state) == require("src.link.LinkState")) then
+      return
+    end
+    local stage, net, trade = state.stage, state.net, state.trade
+    local function sameSession()
+      return state.stage == stage and state.net == net and state.trade == trade
+    end
+    action.valid = sameSession
+    if stage ~= "trade" then return end
+    local phase = trade and trade.stage
+    local confirm = phase == "confirming"
+    local side, choice = state.side, state.pickChoice
+    local index, other = state.index, state.theirIndex
+    local mine, theirs = trade and trade.myPick, trade and trade.theirPick
+    local party, offers = game.save and game.save.party, trade and trade.theirParty
+    local slot, partner = index, other
+    if confirm then slot, partner = mine, theirs end
+    local function unchanged(list, i)
+      local mon = list and list[i]
+      if not mon then return end
+      local species, level, nickname = mon.species, mon.level, mon.nickname
+      return function()
+        return list[i] == mon and mon.species == species and mon.level == level and mon.nickname == nickname
+      end
+    end
+    local validMine, validOther = unchanged(party, slot), unchanged(offers, partner)
+    if (not confirm and phase ~= "picking") or state.confirmed ~= nil
+        or not validMine or (confirm or side == "theirs") and not validOther or trade.party ~= party then
+      action.disabled = true
+      return "Waiting for the other player."
+    end
+    action.valid = function()
+      return sameSession() and trade.stage == phase and state.confirmed == nil
+        and state.side == side and state.pickChoice == choice
+        and state.index == index and state.theirIndex == other
+        and trade.myPick == mine and trade.theirPick == theirs
+        and game.save and game.save.party == party and trade.party == party
+        and trade.theirParty == offers and validMine() and (not validOther or validOther())
+    end
+    if confirm then
+      local function label(mon)
+        local def = game.data.pokemon and game.data.pokemon[mon.species]
+        return def and def.name or mon.species
+      end
+      return "Trade " .. label(party[slot]) .. " for " .. label(offers[partner]) .. "? CONFIRM to accept, BACK to cancel."
+    end
+  end
   local function dockActions(game)
     local state = top(game)
     local naming = state and type(state.grid) == "function" and type(state.glyphs) == "table"
@@ -307,12 +369,13 @@ return function(mod, movement)
       tell(help[helpPage])
     end }
     local catching = state and state.isOverworld and wilds()
+    local catchHint = sameContext(frame, game) and frame.catchHint
     rows[#rows+1] = {label="HOLD: THROW", catching=catching, disabled=not catching,
-      hint="Throw requires Wilds overworld catching."}
+      hint=catchHint or "Throw requires Wilds overworld catching."}
     rows[#rows+1] = {label="NEXT BALL", disabled=not catching,
-      hint="Ball cycling requires Wilds overworld catching.",
+      hint=catchHint or "Ball cycling requires Wilds overworld catching.",
       run=function(g) catching:cycleSelectedBall(g, 1) end}
-    return rows
+    return rows, tradeConfirm(game, state, rows[1])
   end
   local function contextHint(game)
     if pending and pending.buffered then return "Click buffered: waiting for this prompt." end
@@ -324,6 +387,7 @@ return function(mod, movement)
     local world = movement.hint(game, insideGame and gameHoverX or nil, insideGame and gameHoverY or nil)
     if world then return world end
     if sameContext(frame, game) then
+      if frame.catchHint then return frame.catchHint end
       if frame.hint then return frame.hint end
       for _, entry in ipairs(frame.targets) do
         if contains(entry.rect, gameHoverX, gameHoverY) then
@@ -336,7 +400,13 @@ return function(mod, movement)
   end
   local function fitted(text, font, width, scale)
     if font:getWidth(text)*scale <= width then return text end
-    while #text > 0 and font:getWidth(text .. "...")*scale > width do text = text:sub(1, -2) end
+    -- Localized labels can end in a multi-byte glyph. LOVE rejects a
+    -- partial UTF-8 sequence even while just measuring the shortened hint.
+    while #text > 0 and font:getWidth(text .. "...")*scale > width do
+      local i = #text
+      while i > 1 and text:byte(i) >= 0x80 and text:byte(i) < 0xc0 do i = i-1 end
+      text = text:sub(1, i-1)
+    end
     return #text > 0 and text .. "..." or ""
   end
   local function dockFont(size)
@@ -363,7 +433,7 @@ return function(mod, movement)
     -- Never resize the game's current font texture: rasterize dock text at
     -- its own readable size and draw it at native scale.
     local font = dockFont(16)
-    local rows = dockActions(game)
+    local rows, tradeHint = dockActions(game)
     local cols, cellH = dock.cols, dock.cellH
     local cellW = dock.w/cols
     local capacity = cols*dock.rows
@@ -399,7 +469,7 @@ return function(mod, movement)
       button(rect, action, dock.fontSize)
     end
     g.setColor(0.65, 0.78, 0.84, 1)
-    local hint = notice or contextHint(game)
+    local hint = notice or tradeHint or contextHint(game)
     font = dockFont(16)
     dockText(fitted(hint, font, dock.w-12, 1), dock.x+6, dock.y+dock.h-46)
     local key = movement.enabled("guide_hotkey") and movement.option("guide_key"):upper() .. ": " or ""
@@ -430,7 +500,7 @@ return function(mod, movement)
     hoverX, hoverY = ev.x, ev.y
     gameHoverX, gameHoverY = ev.gameX, ev.gameY
     insideGame = ev.insideGame == true
-    if ev.phase == "pressed" then wheel, wheelRemainder, wheelState = nil, 0, nil end
+    if ev.phase == "pressed" or not insideGame then clearWheel() end
     if ev.phase == "pressed" and ev.source == "mouse" and ev.button == 2 and deferred then
       deferred, pending, capture = nil, nil, nil
       return true
@@ -473,17 +543,16 @@ return function(mod, movement)
     if ev.phase == "cancelled" then api.reset() end
     if active() and movement.enabled("action_bar")
         and ev.phase == "pressed" and contains(dock, ev.x, ev.y) then
+      if ev.source == "mouse" and ev.button == 2 then return back(game, ev) end
       movement.cancel()
       if capture then return true end
       claim(ev)
-      if ev.source == "mouse" and ev.button == 2 then
-        schedule(game, {button="b"}); return true
-      end
       if ev.source == "touch" or ev.button == 1 then
         for _, button in ipairs(buttons) do
           if sameContext(button, game) and contains(button.rect, ev.x, ev.y) then
             local a = button.action
-            if a.disabled then tell(a.hint)
+            if a.disabled then
+              if a.hint then tell(a.hint) end
             elseif a.localAction then a.localAction()
             elseif a.hold or a.catching then startHold(game, a.button, a.catching)
             else schedule(game, a) end
@@ -511,9 +580,9 @@ return function(mod, movement)
         anchors=game.renderer.uiAnchors or {}, offset=0}
     end
     if drawn.renderer ~= game.renderer or drawn.state ~= state then return result end
-    local entries, dialogue = targets.collect(game, state)
+    local entries, dialogue = targets.collect(game, state, movement.enabled("wheel_lists"))
     frame = { state=state, mode=state.mode, phase=state.phase, targets={}, dialogue=dialogue,
-      hint=entries.hint, waitAction=entries.waitAction }
+      hint=entries.hint, catchHint=entries.catchHint, waitAction=entries.waitAction }
     for _, entry in ipairs(entries) do
       if entry.space ~= "window" then entry.rect = project(entry.rect, drawn) end
       frame.targets[#frame.targets+1] = entry
@@ -533,14 +602,7 @@ return function(mod, movement)
 
   mod.hooks:wrap("input.pointer", function(next, game, ev)
     if not active() or ev.phase ~= "pressed" or not ev.insideGame then return next(game, ev) end
-    if ev.source == "mouse" and ev.button == 2 then
-      if movement.steering() or (pending and pending.direction) then
-        movement.cancel()
-        pending = nil
-      else pending, wheel = nil, nil; schedule(game, {button="b"}) end
-      claim(ev)
-      return true
-    end
+    if ev.source == "mouse" and ev.button == 2 then return back(game, ev) end
     if not (ev.source == "touch" or ev.button == 1) then return next(game, ev) end
     if capture then return true end
     local interaction = movement.interaction(game, ev)
@@ -577,29 +639,32 @@ return function(mod, movement)
     local s = top(self)
     local valid, mapping
     if active() and movement.enabled("wheel_lists") then valid, mapping = targets.scroll(self, s) end
-    local index, scroll = s and s.index, s and s.scroll
+    local index, scroll, qty = s and s.index, s and s.scroll, s and s.qty
     local result
     if innerWheel then result = innerWheel(self, dx, dy, ...) end
-    if result or not valid or not valid() or s.index ~= index or s.scroll ~= scroll
+    if result or not valid or not valid() or s.index ~= index or s.scroll ~= scroll or s.qty ~= qty
         or not insideGame or capture or pending or held or foreignInput(self)
         or type(dy) ~= "number" or dy ~= dy or math.abs(dy) == math.huge then
-      wheel, wheelRemainder, wheelState = nil, 0, nil
+      clearWheel()
       return result
     end
     if not wheelState or wheelState.state ~= s or not wheelState.valid() then
-      wheelRemainder, wheelState = 0, {state=s,valid=valid}
+      clearWheel()
+      wheelState = {state=s,valid=valid}
     end
     wheelRemainder = math.max(-6, math.min(6, wheelRemainder+dy))
-    local count = math.floor(math.abs(wheelRemainder))
+    -- Decimal trackpad deltas can sum to just under a whole notch.
+    local count = math.floor(math.abs(wheelRemainder)+1e-9)
     if count > 0 then
       local upward = wheelRemainder > 0
       local direction = upward and "up" or "down"
       local button = mapping and mapping[direction] or direction
       wheelRemainder = wheelRemainder+(upward and -count or count)
+      if math.abs(wheelRemainder) < 1e-9 then wheelRemainder = 0 end
       if wheel and sameContext(wheel, self) and wheel.button == button then
         wheel.count = math.min(6, wheel.count+count)
       else
-        wheel = {state=s, mode=s.mode, phase=s.phase, valid=valid, button=button, count=count,
+        wheel = {state=s, mode=s.mode, phase=s.phase, button=button, count=count,
           neutral=pulse ~= nil}
       end
     end

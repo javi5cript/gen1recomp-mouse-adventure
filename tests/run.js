@@ -9,13 +9,17 @@ const luaparse = require('luaparse');
     const root = process.env.GEN1RECOMP_SOURCE;
     if (!root) throw new Error('Use scripts\\dev.ps1 -Task Test to prepare the installed engine source.');
     const modules = [
-      'src.core.Input', 'src.core.Timing', 'src.world.Player',
-      'src.world.Collision', 'src.render.Camera', 'src.render.Transition',
+      'src.core.Input', 'src.core.GamepadMap', 'src.core.Timing', 'src.world.Player',
+      'src.world.Collision', 'src.world.Map', 'src.render.Camera', 'src.render.Transition',
       'src.mods.Hooks',
-      'src.ui.Menu', 'src.ui.ListMenu', 'src.ui.ChoiceBox', 'src.ui.MenuRepeat',
+      'src.ui.Menu', 'src.ui.ListMenu', 'src.ui.ChoiceBox', 'src.ui.MenuRepeat', 'src.ui.QuantityBox',
       'src.ui.NamingScreen', 'src.ui.PokedexMenu', 'src.render.TextBox', 'src.script.Tokens',
       'src.ui.IntroMovie', 'src.ui.YellowIntro', 'src.ui.TitleState',
-      'src.ui.Screens',
+      'src.ui.HallOfFame', 'src.ui.LeaguePC', 'src.ui.Credits', 'src.ui.EvolutionState', 'src.battle.TypeChart',
+      'src.ui.MoveLearnMenu', 'src.ui.MoveSelectMenu',
+      'src.ui.Screens', 'src.ui.ShopMenu', 'src.inventory.Bag', 'src.core.RomText',
+      'src.ui.BagMenu', 'src.inventory.ItemEffects', 'src.script.Flags',
+      'src.ui.BoxMenu', 'src.pokemon.Boxes', 'src.pokemon.Party', 'src.pokemon.Stats',
     ];
     for (const name of modules) {
       const source = fs.readFileSync(path.join(root, ...name.split('.')) + '.lua', 'utf8');
@@ -26,7 +30,8 @@ const luaparse = require('luaparse');
     const controller = fs.readFileSync(
       path.join(root, 'src', 'world', 'OverworldController.lua'), 'utf8');
     const ast = luaparse.parse(controller, { luaVersion: '5.1', ranges: true });
-    const wanted = new Set(['handleInput', 'checkEdgeExit', 'dirHeld', 'npcAtCell', 'interact']);
+    const wanted = new Set(['handleInput', 'checkEdgeExit', 'dirHeld', 'npcAtCell', 'interact',
+      'tilesetHasWater']);
     const methods = ast.body.filter(node =>
       node.type === 'FunctionDeclaration' &&
       node.identifier.type === 'MemberExpression' &&
@@ -73,6 +78,12 @@ const luaparse = require('luaparse');
         ['sameItems', 'followerUnavailable', 'refuseUnavailable'].includes(node.identifier.name))));
     if (partyMethods.length !== 9) throw new Error('Native party input methods not found');
     lua.global.set('PARTY_METHODS', partyMethods.map(node => party.slice(...node.range)).join('\n'));
+    const link = fs.readFileSync(path.join(root, 'src', 'link', 'LinkState.lua'), 'utf8');
+    const tradeInput = luaparse.parse(link, {luaVersion: '5.1', ranges: true}).body.find(node =>
+      node.type === 'FunctionDeclaration' && node.identifier.type === 'MemberExpression' &&
+      node.identifier.base.name === 'LinkState' && node.identifier.identifier.name === 'updateTrade');
+    if (!tradeInput) throw new Error('Native trade input dispatch not found');
+    lua.global.set('TRADE_INPUT_SOURCE', link.slice(...tradeInput.range));
     // Keep native input dispatch intact; constructors/art remain headless fixtures.
     for (const [name, wanted] of [
       ['SummaryMenu', ['update']], ['TrainerCard', ['update']],
@@ -153,7 +164,7 @@ const luaparse = require('luaparse');
     for (const name of ['main.lua', 'mouse_ui.lua', 'mouse_targets.lua']) {
       luaparse.parse(fs.readFileSync(path.join(modRoot, name), 'utf8'), {luaVersion: '5.1'});
     }
-    for (const name of ['driver.lua', 'options.lua']) {
+    for (const name of ['driver.lua', 'extended.lua', 'progression.lua', 'safari.lua', 'trades.lua', 'options.lua']) {
       luaparse.parse(fs.readFileSync(path.join(__dirname, 'opening', name), 'utf8'), {luaVersion: '5.1'});
     }
     lua.global.set('MOD_SOURCE', fs.readFileSync(

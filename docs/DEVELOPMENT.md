@@ -57,6 +57,10 @@ if you want the installed copy to match that commit exactly.
 | `.\scripts\dev.ps1 -Task Run -Game yellow` | Install, start Yellow, and wait until the game closes |
 | `.\scripts\dev.ps1 -Task Smoke -AllGames` | Test/build, then run isolated Red, Blue and Yellow opening scenarios |
 | `.\scripts\dev.ps1 -Task Smoke -Game red` | Run only the Red opening scenario |
+| `.\scripts\dev.ps1 -Task Smoke -Extended -AllGames` | Continue each opening through a wild catch, storage and a save reload |
+| `.\scripts\dev.ps1 -Task Smoke -Progression -AllGames` | Run the extended route, then isolated gym, evolution, League and postgame scenarios |
+| `.\scripts\dev.ps1 -Task Smoke -Safari -AllGames` | Run the extended route, then the Safari Zone with the same balance and party |
+| `.\scripts\dev.ps1 -Task Smoke -Progression -AllGames -Fast` | Run the same checks using the engine's scripted 10× speed |
 
 Run also accepts `red` or `blue`. Use Run from a visible terminal when you
 want to keep the game open. Neither Install nor Run closes a running game:
@@ -79,15 +83,31 @@ screenshots, other mods and game data are excluded.
 
 `tests\run.js`, `tests\controls.lua` and `tests\screens.lua` form the development harness,
 now tracked in this repository. Dependencies are locked in `package-lock.json`.
-The runner loads native Input, Player, Collision, Camera, menu, intro and title
-modules from the installed engine. It extracts the native overworld dispatch
-and battle-message methods from that same source.
+The runner loads native Input, GamepadMap, Player, Collision, Map, Camera,
+bag, item effects, shop, quantity, storage, menu, intro, title, evolution,
+Hall of Fame, League PC and credits modules
+from the installed engine. It extracts the native overworld dispatch and
+battle-message methods from that same source.
 
-Graphics, audio, maps, save fixtures and surrounding game services are headless
+Graphics, audio, map data, save fixtures and surrounding game services are headless
 doubles. These scenarios cover steering, native turn-and-interact dispatch,
 counter reach, stale targets, dialogue, startup, menu selection and input
 ownership. They do not prove every real map script, pickup reward, sound,
 rendering path or external mod combination. Test those in-game before release.
+
+Keep the paired indoor-object and shoreline cases on the native Map and
+`tilesetHasWater` implementations. A tile ID alone cannot distinguish them.
+For input ownership, exercise key-down and key-up before a single poll and
+focus recovery after mouse release. The engine only sends pointer cancellation
+events for contacts still held at the time of the reset.
+
+The quantity tests cover every limit from 1 to 99. The battle bag tests
+exercise Poké, Great, Ultra and Master Ball stacks of 1, 2 and 99 through
+the native item and inventory code. They record calls to `throwBall`,
+including after scrolling. Keep cancellation cases for changed
+opponents, removed items and reorder mode. The extended route below checks
+the actual throw, catch and save. Use disposable fixtures for RELEASE so a
+stale confirmation can be tested without putting a real save at risk.
 
 For isolated play coverage, enable only Mouse Adventure for the chosen game.
 Include Red, Blue and Yellow; intro/title/Continue; NPCs, signs, item balls,
@@ -145,54 +165,196 @@ which the baseline engine does not expose. Keep failure-path cases for
 engines that do expose setters/persistence; do not silently swallow failures.
 Native control key bindings must keep precedence over the guide key.
 
-## Automated opening playthrough
+## Automated playthroughs
 
 Use Node.js 18 or newer and the normal, non-portable Windows game installation:
 
 ```powershell
 .\scripts\dev.ps1 -Task Smoke -AllGames
-# For a focused iteration:
+.\scripts\dev.ps1 -Task Smoke -Extended -AllGames
+.\scripts\dev.ps1 -Task Smoke -Progression -AllGames
+.\scripts\dev.ps1 -Task Smoke -Safari -AllGames -Fast
+.\scripts\dev.ps1 -Task Smoke -Trades -AllGames -Fast
+# Choose a single game for a focused iteration.
 .\scripts\dev.ps1 -Task Smoke -Game yellow
+.\scripts\dev.ps1 -Task Smoke -Extended -Game red
+.\scripts\dev.ps1 -Task Smoke -Progression -Game blue
+.\scripts\dev.ps1 -Task Smoke -Progression -Game yellow -Fast
 ```
 
-The smoke runner uses the engine's existing `POKEPORT_DRIVER` frame-driver
-interface, not its startup-skipping autopilot. It starts the real executable,
-renders the real game, and sends left/right mouse press, move and release
-callbacks through the same LOVE handlers that Mouse Adventure receives.
-It never sets player position/facing, names, inventory, event flags, party,
-battle decisions or damage directly.
+The smoke runner uses the engine's `POKEPORT_DRIVER` frame-driver interface.
+It starts the executable, renders the game and sends mouse press, move,
+release and wheel callbacks through the LOVE handlers that Mouse Adventure
+receives. The opening and extended routes use mouse input throughout.
+`-Progression`, `-Safari` and `-Trades` include the extended route, then
+stage different scenarios. Run them separately so each starts from a fresh game.
+
+Add `-Fast` to any smoke route for quicker iteration. Gen1Recomp runs up
+to ten driver and logic ticks per rendered frame. The driver waits for a
+draw before targeting a new screen, still checks each step while walking
+and gives screenshots time to finish. Real-time speedup depends on the
+machine. Omit `-Fast` to reproduce a timing issue at normal speed.
 
 Each game gets a fresh, unique `mouse-adventure-smoke-<game>-<uuid>` profile
 under `%APPDATA%`. Only that game's already-imported `data`, `assets` and cache
-marker are copied from the live profile, plus the repository mod and dedicated
-test settings. No existing saves or other mods are copied. Portable mode is
+marker are copied from the live profile. The PowerShell command extracts the
+built ZIP into the run directory once. All games use those same seven files
+and a snapshot of the driver and test settings. No existing saves or other
+mods are copied. Portable mode is
 refused because it bypasses LOVE's isolated save identity. Normal installed
 mods, options and saves are not modified.
 
 The route starts at the intro/title, chooses NEW GAME, types ASH and GARY
-on the mouse naming grid, withdraws the bedroom PC's Potion, goes downstairs
+on the mouse naming grid, scrolls down and back up in the bedroom PC menu,
+clicks the quantity to withdraw one Potion, goes downstairs
 and outside, triggers Oak at the northern grass, obtains Charmander in Red,
 Squirtle in Blue or Pikachu in Yellow, then completes the first rival battle.
-The run stops there, without continuing the adventure. Battle outcomes are
-observed, not forced; this is an input/progression test, not a guaranteed-win
-or battle-balance test.
+The default run stops there. Either a win or a loss can advance the story.
+
+Yellow has an extra `oak-catch-prompt` checkpoint. Gen1Recomp 0.2.56 can
+log a warning about having no healthy party when constructing this battle.
+The engine then switches to its scripted demonstration. The checkpoint
+requires the post-throw prompt to appear before the lab escort proceeds.
+
+### Extended route
+
+`-Extended` continues the same fresh game. A scripted demonstration alone
+cannot satisfy the capture checks. The driver must complete these steps
+using the native menus and actual game outcomes.
+
+1. Cross Route 1, steer around the wandering youngster if needed, escape
+   a wild battle, collect the parcel in Viridian City and deliver it to
+   Oak. Verify the parcel leaves the bag and the Pokédex becomes available.
+2. Click the clerk across the counter. Cancel a five-ball order and let
+   the clerk refuse an unaffordable 99-ball order. Check that both leave
+   money and items intact. Reopen BUY and purchase up to twelve Poké Balls
+   with the wheel and price row, then verify the charge and inventory.
+3. Find a wild encounter in grass. Try one Scratch or Tackle in Red or
+   Blue, then use Growl or Tail Whip as needed to take damage. Back out
+   of ITEM and verify that HP and items are unchanged. Reopen ITEM, heal
+   the starter with the PC Potion and throw balls. If HP falls to half
+   after healing, escape and visit the nurse before trying another
+   encounter. Check the animation, total balls spent, Pokédex entry and
+   nickname MOUSE on the actual second party member.
+4. Inspect its summary and moves, switch the party order and restore it.
+   Heal at the Pokémon Center and verify HP and PP. Deposit the caught
+   Pokémon, verify that the PC refuses the last party member and withdraw
+   the same Pokémon.
+5. Save using the Start menu in the isolated profile, return to the title
+   and click CONTINUE. Check that a freshly loaded save restores location,
+   party order, nickname, Pokédex ownership, box count, money and items.
+
+The driver uses the centered native UI and English menu labels. Wild
+encounters, damage, catch rolls and other random outcomes remain under
+engine control. A depleted bag or a blackout can end the attempt. Inspect
+the last successful checkpoint and failure state before retrying.
+
+### Progression route
+
+`-Progression` includes the extended route. After the first save reload,
+the test driver uses Gen1Recomp's native `give` and `warp` commands in the
+isolated profile. It stages a level 6 Caterpie, three level 100 party
+members, supplies and starting tiles. It never grants badges, sets story
+flags, awards victories or writes game data directly. The driver and
+setup commands stay out of the mod ZIP. This tests controls and game
+outcomes at selected checkpoints. It skips training, routes between
+towns, gym puzzles and most intervening story events.
+
+1. Challenge Blaine with the original two low-level Pokémon. Try a fainted
+   replacement, send out the healthy member and lose. Verify the return to
+   Viridian City, healing, money loss and absence of victory prizes. Later
+   challenge Blaine again with the prepared team.
+2. Use Rare Candy, cancel the level evolution, then use a Water Stone and
+   check that right-click cannot cancel it. In Yellow, check the starter's
+   refusal and preservation of the Thunder Stone.
+3. Teach Surf, attempt it before the Soul Badge, and repeat at the same
+   shoreline after Koga. Verify entering the water and returning to land.
+4. Win all eight Gym Leader battles. Check team sizes, fainted opponents,
+   prize money, badges, TM rewards and the trainer card. Revisit Brock.
+   Try running and throwing a ball against the Cerulean Gym trainer.
+   Switch against Misty, earn experience and complete Caterpie's evolution.
+   Use Lt. Surge's TM, first trying to overwrite the protected HM.
+5. Check the Cerulean Cave guard. Prepare in the Indigo Plateau lobby,
+   enter the League and play through the Elite Four and Champion without
+   setup between battles. Check retreat prevention, a free switch, the
+   locked door, the winning roster and the rival's party.
+6. Click through induction, wait for the credits to finish, click THE END
+   and continue the autosave at home. Check healing and Hall of Fame data.
+   Reenter the lobby and check that rematches unlock while the permanent
+   Champion record remains.
+7. Enter the now accessible cave, stage the final chamber and catch the
+   level 70 encounter using a supplied Master Ball with a full party.
+   Verify PC storage, review all six League PC entries, test the full-party
+   withdrawal refusal and save again. Reload in the cave and verify the
+   encounter stays gone, with the catch, badges and winning roster intact.
+
+### Safari Zone route
+
+`-Safari` keeps the extended route's two Pokémon, money and regular balls.
+Its only setup command warps to the gate after the first save reload. All
+encounters come from walking in the grass. The engine controls catch and
+escape rolls. A wild Pokémon can flee between any two commands.
+
+1. Decline entry, then pay 500. Check for 30 Safari Balls and 500 steps
+   on arrival. Decline the early exit and verify there is no second charge.
+2. Walk through the grass and click BAIT, THROW ROCK, RUN and BALL.
+   Verify changes in catch rate, the ball animation, ball counts and a
+   successful catch. Keep the lead's HP and the regular Poké Balls intact.
+3. Leave, return the unused balls and try again with less than 500.
+   Red and Blue should refuse entry. Yellow should take the remaining
+   balance and issue a reduced number of Safari Balls.
+4. Save and continue at the gate. Verify the catch and Pokédex entry
+   remain and the Safari session has ended. Running out of steps or
+   balls without catching anything fails the test.
+
+### Offline trade route
+
+`-Trades` uses the native link screen with the engine's in-memory
+`Net.loopbackPair` transport and a simulated trading partner. It uses
+`give` for four outgoing party members. The starter and the Pokémon
+caught on Route 1 stay in the first two slots. The test starts with
+an already paired connection. It does not test LAN discovery, the
+online service or a second player's device.
+
+1. Inspect both teams' stats with the mouse dock. Back out of the
+   STATS / TRADE submenu.
+2. Click CONFIRM on the waiting screen on the tick the partner picks a
+   Pokémon. The game must still need a fresh confirmation. Cancel from
+   the local side, then have the partner refuse a second offer. Check
+   that both leave the save file unchanged.
+3. Complete four exchanges. Check that Kadabra, Machoke, Graveler and
+   Haunter evolve into Alakazam, Machamp, Golem and Gengar. Right-click
+   during each animation to verify that trade evolution cannot be cancelled.
+4. Compare the game's autosaves on receipt and after evolution. Quit
+   without manually saving again, click CONTINUE and check the six
+   party members, levels, original trainer, Pokédex entries and balance.
+
+### Reading the results
 
 Reports live in `.dev-cache\smoke\<run>\<game>`. `environment.json` records the
-isolated profile and source/executable hashes. `result.json` records milestones,
-state and any failure; `engine.log` contains engine output. Milestone/failure
-screenshots are copied to `screenshots`. The all-game command attempts all
-three scenarios and returns a failure exit code if any fails.
+isolated profile, speed and executable, mod and driver hashes. `result.json` records
+milestones, state and any failure. The staged routes log each setup
+command and its tick. Progression records trainer rosters, attacks,
+switches and rewards. Safari records encounters, commands, steps and
+balls spent. Trades records the partner choices and receipts and keeps
+eight local `trade-*.snapshot` copies of the test save in the report
+directory. `engine.log` contains engine output.
+Milestone and failure screenshots are copied to `screenshots`. A run needs
+the requested final checkpoint and a screenshot for each milestone. The
+all-game command tries all three games and fails if any game fails.
 
-Runs have bounded stage waits and a ten-minute per-process watchdog. A timeout
-stops only the test process that the runner launched. The game windows open
-normally; avoid interacting with them while the driver is active. Isolated
+Stages have bounded waits. The process watchdog allows ten minutes per game
+for the opening, thirty minutes for the extended route, ninety minutes for
+Safari, 130 minutes for trades and three hours for progression. A timeout stops only the test
+process the runner launched. The game windows open normally.
+Avoid interacting with them while the driver is active. Isolated
 profiles and reports are retained locally for debugging, never committed or
 shipped in the mod ZIP.
 
-This covers the specified fresh-game opening at centered UI layout and normal
-speed, with native animations enabled and audio muted. It does not cover OS
-mouse hardware delivery, other UI layouts, every script or later-game behavior.
-It complements, rather than replaces, the headless controls regressions.
+These runs use the centered UI at normal speed by default with native animations
+enabled and audio muted. OS mouse hardware delivery, replacement UI
+layouts, game balance and an uninterrupted campaign remain outside the
+automated route. Run the headless controls regressions as well.
 
 ## Product language and compatibility
 
