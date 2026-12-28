@@ -11,6 +11,7 @@ const driverFiles = ['driver.lua', 'extended.lua', 'progression.lua', 'safari.lu
 const routes = {
   opening: { end: 'gary-battle-completed', minutes: 10 },
   extended: { end: 'save-restored', minutes: 30 },
+  healing: { end: 'healing-restored', minutes: 90 },
   progression: { end: 'postgame-restored', minutes: 180, setup: 'native give/warp' },
   safari: { end: 'safari-restored', minutes: 90, setup: 'one gate warp' },
   trades: { end: 'trade-restored', minutes: 130, setup: 'native give and an in-memory link partner' },
@@ -115,6 +116,10 @@ async function runGame(exe, game, runRoot, scenario, speed) {
       throw new Error(`Missing screenshot for ${checkpoint.name}. See ${reportFile}`);
     }
   }
+  if (scenario === 'healing') {
+    const verifyHealing = require('./healing');
+    verifyHealing(result, fs.readFileSync(path.join(output, 'engine.log'), 'utf8'));
+  }
   if (scenario === 'trades') {
     if (result.trades?.earlyConfirm !== false || result.trades?.receipts?.length !== 4) {
       throw new Error(`Missing trade checks in ${reportFile}`);
@@ -135,7 +140,10 @@ async function runGame(exe, game, runRoot, scenario, speed) {
   const [exeArg, game = 'all', scenario = 'opening', snapshot, speed = '1'] = process.argv.slice(2);
   if (!exeArg || !['all', 'red', 'blue', 'yellow'].includes(game) ||
       !Object.hasOwn(routes, scenario) || !['1', '10'].includes(speed)) {
-    throw new Error('Use scripts\\dev.ps1 -Task Smoke -AllGames (or -Game red|blue|yellow) [-Extended|-Progression|-Safari|-Trades] [-Fast].');
+    throw new Error('Use scripts\\dev.ps1 -Task Smoke -AllGames (or -Game red|blue|yellow) [-Extended|-Healing|-Progression|-Safari|-Trades] [-Fast].');
+  }
+  if (scenario === 'healing' && game !== 'yellow') {
+    throw new Error('The healing route requires -Game yellow.');
   }
   const exe = fs.realpathSync(exeArg);
   for (const directory of [path.dirname(exe), process.cwd()]) {

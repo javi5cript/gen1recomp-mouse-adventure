@@ -45,10 +45,14 @@ return function(game, h)
           if not commands then checkpoint("wild-commands"); commands = true end
           assert(count("POKE_BALL") > 0, "Ran out of balls during the wild encounter")
           local lead = game.save.party[1]
-          if result.potion and lead.hp*2 <= lead.stats.hp then
+          -- Wait for damage only at full HP. The first hit opens ITEM
+          -- for the Potion. Later hits trigger the two nurse visits.
+          local visit = result.scenario == "healing" and #result.captureAttempts <= 2
+          local damaged = lead.hp < lead.stats.hp
+          if result.potion and (lead.hp*2 <= lead.stats.hp or (visit and damaged)) then
             retreat = true
             ui(136,132) -- RUN, heal at the Center and find another encounter
-          elseif weaken or (not result.potion and lead.hp == lead.stats.hp) then
+          elseif weaken or (not damaged and (not result.potion or visit)) then
             ui(88,116)
           else
             ui(88,132) -- ITEM
@@ -131,6 +135,11 @@ return function(game, h)
     if (retreat and battle.result == "run") or (log.attack and battle.result == "win") then
       assert(#game.save.party == 1 and not game.save.pokedex.owned[species], "Uncaught target joined the party")
       if retreat then result.escapes = result.escapes+1 end
+      if result.scenario == "healing" and #result.captureAttempts <= 2 then
+        local lead = game.save.party[1]
+        assert(retreat and lead.hp > 0 and lead.hp < lead.stats.hp, "No damage before healing")
+        mark("retreated-" .. #result.captureAttempts)
+      end
       recover = true
       return
     end
@@ -189,12 +198,33 @@ return function(game, h)
     end
     error("Could not pass the Route 1 youngster")
   end
-  local function toMart()
+  local function toMart(interruptDrag)
     for _, p in ipairs(route) do go(p[1],p[2]) end
     crossGrass(14,12)
     go(17,4); go(10,4)
     enter(10,-1,"VIRIDIAN_CITY")
-    go(20,28); go(19,28); go(19,26); go(26,26); go(26,20); go(29,20)
+    go(20,28); go(19,28); go(19,26); go(26,26)
+    if interruptDrag then
+      -- Reproduce a lost drag on the original approach to the Mart. Use
+      -- the engine's cancellation event without changing window focus.
+      local interrupted = false
+      h.walkTo(26,20,function(p)
+        if not interrupted and p.targetX == 26 and p.targetY == 25 then
+          assert(game.modPointers and game.modPointers.mouse, "Expected a live drag")
+          interrupted = true
+          game:cancelPointers()
+          wait(h.idle, nil, 120)
+          assert(p.cellX == 26 and p.cellY == 25, "Drag did not stop at the intended tile")
+          mark("mart-drag-cancelled")
+        end
+      end)
+      assert(interrupted and ow.player.cellX == 26 and ow.player.cellY == 20 and h.idle(),
+        "Did not finish the interrupted walk to the Mart")
+      mark("mart-walk-resumed")
+    else
+      go(26,20)
+    end
+    go(29,20)
     enter(29,19,"VIRIDIAN_MART")
   end
   local function toRoute()
@@ -214,7 +244,7 @@ return function(game, h)
     go(10,i%2 == 1 and 33 or 35)
   end
   assert(result.escapes > 0, "No wild encounter for the escape test")
-  toMart()
+  toMart(result.scenario == "healing")
   assert(count("OAKS_PARCEL") == 1 and game.save.flags.EVENT_GOT_OAKS_PARCEL,
     "The clerk did not hand over the parcel")
   mark("parcel-received")

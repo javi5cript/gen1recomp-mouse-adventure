@@ -8,6 +8,7 @@ param(
     [string]$Game = 'yellow',
     [switch]$AllGames,
     [switch]$Extended,
+    [switch]$Healing,
     [switch]$Progression,
     [switch]$Safari,
     [switch]$Trades,
@@ -17,11 +18,13 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($AllGames -and $Task -ne 'Smoke') { throw '-AllGames is only supported with -Task Smoke.' }
 if ($Extended -and $Task -ne 'Smoke') { throw '-Extended is only supported with -Task Smoke.' }
+if ($Healing -and $Task -ne 'Smoke') { throw '-Healing is only supported with -Task Smoke.' }
+if ($Healing -and ($AllGames -or $Game -ne 'yellow')) { throw '-Healing requires -Game yellow and cannot use -AllGames.' }
 if ($Progression -and $Task -ne 'Smoke') { throw '-Progression is only supported with -Task Smoke.' }
 if ($Safari -and $Task -ne 'Smoke') { throw '-Safari is only supported with -Task Smoke.' }
 if ($Trades -and $Task -ne 'Smoke') { throw '-Trades is only supported with -Task Smoke.' }
-if (([int]$Safari.IsPresent + [int]$Progression.IsPresent + [int]$Trades.IsPresent) -gt 1) {
-    throw 'Choose one of -Safari, -Progression or -Trades. Each continues its own fresh game.'
+if (([int]$Healing.IsPresent + [int]$Safari.IsPresent + [int]$Progression.IsPresent + [int]$Trades.IsPresent) -gt 1) {
+    throw 'Choose one of -Healing, -Safari, -Progression or -Trades. Each continues its own fresh game.'
 }
 if ($Fast -and $Task -ne 'Smoke') { throw '-Fast is only supported with -Task Smoke.' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -183,10 +186,11 @@ if ($Task -eq 'Test') { return }
 $package = New-ModPackage
 if ($Task -eq 'Build') { return }
 if ($Task -eq 'Smoke') {
-    $selection = if ($AllGames) { 'all' } else { $Game }
+    $selection = if ($AllGames) { 'all' } else { $Game.ToLowerInvariant() }
     $scenario = if ($Progression) { 'progression' }
                 elseif ($Safari) { 'safari' }
                 elseif ($Trades) { 'trades' }
+                elseif ($Healing) { 'healing' }
                 elseif ($Extended) { 'extended' }
                 else { 'opening' }
     $speed = if ($Fast) { '10' } else { '1' }

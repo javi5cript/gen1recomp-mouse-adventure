@@ -177,6 +177,7 @@ Use Node.js 18 or newer and the normal, non-portable Windows game installation:
 .\scripts\dev.ps1 -Task Smoke -Trades -AllGames -Fast
 # Choose a single game for a focused iteration.
 .\scripts\dev.ps1 -Task Smoke -Game yellow
+.\scripts\dev.ps1 -Task Smoke -Game yellow -Healing -Fast
 .\scripts\dev.ps1 -Task Smoke -Extended -Game red
 .\scripts\dev.ps1 -Task Smoke -Progression -Game blue
 .\scripts\dev.ps1 -Task Smoke -Progression -Game yellow -Fast
@@ -248,6 +249,17 @@ The driver uses the centered native UI and English menu labels. Wild
 encounters, damage, catch rolls and other random outcomes remain under
 engine control. A depleted bag or a blackout can end the attempt. Inspect
 the last successful checkpoint and failure state before retrying.
+
+### Yellow healing route
+
+`-Healing` runs the extended route in Yellow only. The driver cancels a
+drag on the way to Viridian Mart and checks that a fresh drag reaches
+the original waypoint. After using the Potion, Pikachu takes damage and
+retreats from two separate encounters. Each time, the driver waits for
+a new healing record at the same Center and checks HP, status and move PP.
+The runner matches both retreats to separate Center visits in the engine
+log. It also checks the subsequent catch, party heal and save reload.
+The route uses no setup commands and has a 90-minute timeout.
 
 ### Progression route
 

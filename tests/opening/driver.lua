@@ -10,7 +10,11 @@ return function(game)
   local progression = scenario == "progression"
   local safari = scenario == "safari"
   local trades = scenario == "trades"
-  local extended = progression or safari or trades or scenario == "extended"
+  local healing = scenario == "healing"
+  assert(not healing or version == "yellow", "The healing route requires Yellow")
+  local extended = progression or safari or trades or healing or scenario == "extended"
+  local budget = progression and 500000 or trades and 220000 or healing and 180000
+    or extended and 150000 or 35000
   local result = { status = "running", game = version, milestones = {}, clicks = 0, ticks = 0,
     scenario = scenario, speed = renderInterval }
   local phase = "startup"
@@ -74,8 +78,7 @@ return function(game)
     for _ = 1, n or 1 do
       result.ticks = result.ticks + 1
       if result.ticks % (progression and 600 or 300) == 0 then write() end
-      assert(result.ticks < (progression and 500000 or trades and 220000 or extended and 150000 or 35000),
-        "Smoke route exceeded its frame budget")
+      assert(result.ticks < budget, "Smoke route exceeded its frame budget")
       coroutine.yield()
     end
   end
@@ -220,7 +223,7 @@ return function(game)
       and not ow.player.inputLocked and not ow.runner:isRunning()
       and #(ow.scriptMoves or {}) == 0 and not ow.emote and not ow.engaging and not ow.healAnim
   end
-  local function walkTo(x, y)
+  local function walkTo(x, y, onStep)
     awaitDraw()
     assert(idle(), "Cannot start walking while a native script or UI owns input")
     local ow, p = game.overworld, game.overworld.player
@@ -269,6 +272,7 @@ return function(game)
         held.x, held.y = wx, wy
       end
       step()
+      if onStep and p.moving and ow.map == map and top() == ow then onStep(p) end
     end
     release()
     step(2)
@@ -501,6 +505,13 @@ return function(game)
     phase = extended and "post-rival" or "complete"
     milestone("gary-battle-completed")
     if extended then route("extended.lua") end
+    if healing then
+      assert(#result.captureAttempts >= 3 and result.captureAttempts[1].result == "run"
+        and result.captureAttempts[2].result == "run" and result.caught, "Missed a recovery")
+      checkHealed()
+      phase = "complete"
+      milestone("healing-restored")
+    end
     if progression then route("progression.lua") end
     if safari then route("safari.lua") end
     if trades then route("trades.lua") end
