@@ -12,6 +12,9 @@ param(
     [switch]$Progression,
     [switch]$Safari,
     [switch]$Trades,
+    [switch]$Tour,
+    [switch]$League,
+    [switch]$Pewter,
     [switch]$Fast
 )
 $ErrorActionPreference = 'Stop'
@@ -23,8 +26,11 @@ if ($Healing -and ($AllGames -or $Game -ne 'yellow')) { throw '-Healing requires
 if ($Progression -and $Task -ne 'Smoke') { throw '-Progression is only supported with -Task Smoke.' }
 if ($Safari -and $Task -ne 'Smoke') { throw '-Safari is only supported with -Task Smoke.' }
 if ($Trades -and $Task -ne 'Smoke') { throw '-Trades is only supported with -Task Smoke.' }
-if (([int]$Healing.IsPresent + [int]$Safari.IsPresent + [int]$Progression.IsPresent + [int]$Trades.IsPresent) -gt 1) {
-    throw 'Choose one of -Healing, -Safari, -Progression or -Trades. Each continues its own fresh game.'
+if (($Tour -or $League -or $Pewter) -and $Task -ne 'Smoke') { throw '-Tour, -League and -Pewter require -Task Smoke.' }
+if ($Pewter -and ($AllGames -or $Game -ne 'blue')) { throw '-Pewter requires -Game blue and cannot use -AllGames.' }
+$routes = @($Healing, $Safari, $Progression, $Trades, $Tour, $League, $Pewter)
+if (@($routes | Where-Object { $_ }).Count -gt 1) {
+    throw 'Choose one of -Healing, -Safari, -Progression, -Trades, -Tour, -League or -Pewter.'
 }
 if ($Fast -and $Task -ne 'Smoke') { throw '-Fast is only supported with -Task Smoke.' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -191,6 +197,9 @@ if ($Task -eq 'Smoke') {
                 elseif ($Safari) { 'safari' }
                 elseif ($Trades) { 'trades' }
                 elseif ($Healing) { 'healing' }
+                elseif ($Tour) { 'tour' }
+                elseif ($League) { 'league' }
+                elseif ($Pewter) { 'pewter' }
                 elseif ($Extended) { 'extended' }
                 else { 'opening' }
     $speed = if ($Fast) { '10' } else { '1' }

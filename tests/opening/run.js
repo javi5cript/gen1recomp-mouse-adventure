@@ -7,8 +7,12 @@ const luaparse = require('luaparse');
 const root = path.resolve(__dirname, '..', '..');
 const runtimeFiles = ['manifest.json', 'main.lua', 'mouse_ui.lua', 'mouse_targets.lua',
   'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md'];
-const driverFiles = ['driver.lua', 'extended.lua', 'progression.lua', 'safari.lua', 'trades.lua', 'options.lua'];
+const driverFiles = ['driver.lua', 'extended.lua', 'progression.lua', 'safari.lua', 'trades.lua', 'options.lua',
+      'gyms.lua', 'gates.lua', 'rematch.lua', 'pewter.lua'];
 const routes = {
+  tour: { end: 'gyms-tour-restored', minutes: 300, setup: 'native give/warp' },
+  league: { end: 'road-gates-restored', minutes: 360, setup: 'native give/warp' },
+  pewter: { end: 'pewter-restored', minutes: 420 },
   opening: { end: 'gary-battle-completed', minutes: 10 },
   extended: { end: 'save-restored', minutes: 30 },
   healing: { end: 'healing-restored', minutes: 90 },
@@ -116,6 +120,7 @@ async function runGame(exe, game, runRoot, scenario, speed) {
       throw new Error(`Missing screenshot for ${checkpoint.name}. See ${reportFile}`);
     }
   }
+  if (['tour', 'league', 'pewter'].includes(scenario)) require('./verify')(runRoot, game);
   if (scenario === 'healing') {
     const verifyHealing = require('./healing');
     verifyHealing(result, fs.readFileSync(path.join(output, 'engine.log'), 'utf8'));
@@ -140,7 +145,10 @@ async function runGame(exe, game, runRoot, scenario, speed) {
   const [exeArg, game = 'all', scenario = 'opening', snapshot, speed = '1'] = process.argv.slice(2);
   if (!exeArg || !['all', 'red', 'blue', 'yellow'].includes(game) ||
       !Object.hasOwn(routes, scenario) || !['1', '10'].includes(speed)) {
-    throw new Error('Use scripts\\dev.ps1 -Task Smoke -AllGames (or -Game red|blue|yellow) [-Extended|-Healing|-Progression|-Safari|-Trades] [-Fast].');
+    throw new Error('Use scripts\\dev.ps1 -Task Smoke -AllGames (or -Game red|blue|yellow) [-Extended|-Healing|-Progression|-Safari|-Trades|-Tour|-League|-Pewter] [-Fast].');
+  }
+  if (scenario === 'pewter' && game !== 'blue') {
+    throw new Error('The Pewter route requires -Game blue.');
   }
   if (scenario === 'healing' && game !== 'yellow') {
     throw new Error('The healing route requires -Game yellow.');

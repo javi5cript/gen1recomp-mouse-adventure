@@ -164,7 +164,8 @@ const luaparse = require('luaparse');
     for (const name of ['main.lua', 'mouse_ui.lua', 'mouse_targets.lua']) {
       luaparse.parse(fs.readFileSync(path.join(modRoot, name), 'utf8'), {luaVersion: '5.1'});
     }
-    for (const name of ['driver.lua', 'extended.lua', 'progression.lua', 'safari.lua', 'trades.lua', 'options.lua']) {
+    for (const name of ['driver.lua', 'extended.lua', 'progression.lua', 'safari.lua', 'trades.lua', 'options.lua',
+      'gyms.lua', 'gates.lua', 'rematch.lua', 'pewter.lua']) {
       luaparse.parse(fs.readFileSync(path.join(__dirname, 'opening', name), 'utf8'), {luaVersion: '5.1'});
     }
     lua.global.set('MOD_SOURCE', fs.readFileSync(

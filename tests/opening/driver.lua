@@ -1,5 +1,5 @@
 -- Native frame driver. All player actions go through mouse callbacks.
--- Only the opt-in progression, Safari and trade routes use isolated setup commands.
+-- Only the opt-in progression, Safari, trade, tour and League routes use isolated setup commands.
 return function(game)
   local Json = require("src.link.Json")
   local Viewport = require("src.render.GameViewport")
@@ -7,14 +7,17 @@ return function(game)
   local reportPath = assert(os.getenv("MOUSE_ADVENTURE_REPORT"))
   local scenario = os.getenv("MOUSE_ADVENTURE_SCENARIO") or "opening"
   local renderInterval = tonumber(os.getenv("POKEPORT_SPEED")) or 1
+  local section, prefix = nil, ""
+  assert(scenario ~= "pewter" or version == "blue", "The Pewter route requires Blue")
   local progression = scenario == "progression"
   local safari = scenario == "safari"
   local trades = scenario == "trades"
   local healing = scenario == "healing"
   assert(not healing or version == "yellow", "The healing route requires Yellow")
-  local extended = progression or safari or trades or healing or scenario == "extended"
-  local budget = progression and 500000 or trades and 220000 or healing and 180000
-    or extended and 150000 or 35000
+  local extended = scenario ~= "opening"
+  local budget = ({opening=35000, extended=150000, progression=500000, safari=150000,
+    trades=220000, healing=180000, tour=700000, league=900000, pewter=900000})[scenario]
+  assert(budget, "Unknown smoke route")
   local result = { status = "running", game = version, milestones = {}, clicks = 0, ticks = 0,
     scenario = scenario, speed = renderInterval }
   local phase = "startup"
@@ -77,6 +80,7 @@ return function(game)
   local function step(n)
     for _ = 1, n or 1 do
       result.ticks = result.ticks + 1
+      if section then section.ticks = result.ticks end
       if result.ticks % (progression and 600 or 300) == 0 then write() end
       assert(result.ticks < budget, "Smoke route exceeded its frame budget")
       coroutine.yield()
@@ -93,6 +97,7 @@ return function(game)
     step(math.max(2, renderInterval))
   end
   local function milestone(name)
+    name = prefix .. name
     result.milestones[#result.milestones+1] = { name = name, tick = result.ticks, state = snapshot() }
     write()
     shot(string.format("%02d-%s", #result.milestones, name))
@@ -351,13 +356,22 @@ return function(game)
     play(game, {
       top=top, idle=idle, step=step, ui=ui, dock=dock, menu=menu, choice=choice,
       listItem=listItem, worldClick=worldClick, walkTo=walkTo, advance=advance,
-      untilState=untilState, milestone=milestone, namePlayer=namePlayer, result=result,
+      untilState=untilState, milestone=milestone, namePlayer=namePlayer, result=section or result,
       startMenu=startMenu, partyAction=partyAction, continueGame=continueGame, saveAndReload=saveAndReload,
       heal=heal, checkHealed=checkHealed,
       stage=function(name) phase=name end,
     })
   end
 
+  -- Separate results for each chapter keep previous rosters and setup logs.
+  local function chapter(key, mode, filename)
+    prefix = key .. "-"
+    section = {scenario=mode, game=version, ticks=result.ticks, started=result.ticks}
+    result[key] = section
+    route(filename)
+    section.finished = result.ticks
+    section, prefix = nil, ""
+  end
   local function run()
     assert(love.filesystem.getIdentity() == os.getenv("POKEPORT_IDENTITY"),
       "Unexpected save identity")
@@ -505,6 +519,16 @@ return function(game)
     phase = extended and "post-rival" or "complete"
     milestone("gary-battle-completed")
     if extended then route("extended.lua") end
+    if scenario == "league" then
+      chapter("clear", "progression", "progression.lua")
+      chapter("rematch", "rematch", "rematch.lua")
+      chapter("road", "climb", "gates.lua")
+    elseif scenario == "tour" then
+      chapter("gate", "nobadge", "gates.lua")
+      chapter("gyms", "tour", "gyms.lua")
+    elseif scenario == "pewter" then
+      route("pewter.lua")
+    end
     if healing then
       assert(#result.captureAttempts >= 3 and result.captureAttempts[1].result == "run"
         and result.captureAttempts[2].result == "run" and result.caught, "Missed a recovery")

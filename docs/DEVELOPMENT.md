@@ -178,6 +178,9 @@ Use Node.js 18 or newer and the normal, non-portable Windows game installation:
 # Choose a single game for a focused iteration.
 .\scripts\dev.ps1 -Task Smoke -Game yellow
 .\scripts\dev.ps1 -Task Smoke -Game yellow -Healing -Fast
+.\scripts\dev.ps1 -Task Smoke -Tour -AllGames -Fast
+.\scripts\dev.ps1 -Task Smoke -League -AllGames -Fast
+.\scripts\dev.ps1 -Task Smoke -Pewter -Game blue -Fast
 .\scripts\dev.ps1 -Task Smoke -Extended -Game red
 .\scripts\dev.ps1 -Task Smoke -Progression -Game blue
 .\scripts\dev.ps1 -Task Smoke -Progression -Game yellow -Fast
@@ -187,7 +190,7 @@ The smoke runner uses the engine's `POKEPORT_DRIVER` frame-driver interface.
 It starts the executable, renders the game and sends mouse press, move,
 release and wheel callbacks through the LOVE handlers that Mouse Adventure
 receives. The opening and extended routes use mouse input throughout.
-`-Progression`, `-Safari` and `-Trades` include the extended route, then
+The optional routes above include the extended route, then
 stage different scenarios. Run them separately so each starts from a fresh game.
 
 Add `-Fast` to any smoke route for quicker iteration. Gen1Recomp runs up
@@ -249,6 +252,19 @@ The driver uses the centered native UI and English menu labels. Wild
 encounters, damage, catch rolls and other random outcomes remain under
 engine control. A depleted bag or a blackout can end the attempt. Inspect
 the last successful checkpoint and failure state before retrying.
+
+### Gym tour, League rematch and Blue training
+
+- `-Tour` checks the first badge gate without a badge, then exercises all
+  eight Gyms, including puzzles, trainer battles and leader rewards.
+- `-League` continues the progression route through a rematch loss and
+  another championship, then checks the badge gates and Victory Road.
+- `-Pewter -Game blue` trains Squirtle to level 16, checks evolution into
+  Wartortle and challenges Brock without give or warp commands.
+
+Tour and League use native give and warp commands for isolated setup.
+After each run, the runner checks screenshots, battle logs, save data and
+the recorded file hashes. Keep the isolated profile for offline verification.
 
 ### Yellow healing route
 
@@ -357,7 +373,9 @@ all-game command tries all three games and fails if any game fails.
 
 Stages have bounded waits. The process watchdog allows ten minutes per game
 for the opening, thirty minutes for the extended route, ninety minutes for
-Safari, 130 minutes for trades and three hours for progression. A timeout stops only the test
+Safari and healing, 130 minutes for trades, three hours for progression,
+five hours for Tour, six hours for League and seven hours for Pewter.
+A timeout stops only the test
 process the runner launched. The game windows open normally.
 Avoid interacting with them while the driver is active. Isolated
 profiles and reports are retained locally for debugging, never committed or
