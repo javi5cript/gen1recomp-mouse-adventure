@@ -683,5 +683,5 @@ return function(mod)
     end
   end
 
-  mod.log:info("Mouse Adventure 1.4.0: hold to move, point to steer; click menus; right-click back; guide controls in the dock.")
+  mod.log:info("Mouse Adventure 1.5.0: hold to move, point to steer; click menus; right-click back; guide controls in the dock.")
 end

@@ -3,7 +3,7 @@
 All notable changes to Mouse Adventure (`click_to_move`) are recorded here.
 This project follows the pre-2.0 Gen1Recomp mod conventions.
 
-## Unreleased
+## 1.5.0 - public beta (unreleased)
 
 ### Added
 
@@ -28,6 +28,12 @@ This project follows the pre-2.0 Gen1Recomp mod conventions.
 - Click through native Hall of Fame entries and trainer stats, return from
   THE END and browse the League PC. The dock also explains when a
   right-click can cancel evolution.
+- Add `-Healing` to check interrupted walking, two separate Pokémon Center
+  visits, a catch and a save reload in Yellow.
+- Add `-Tour` for Gym puzzles and trainer battles, and `-League` for a rematch
+  loss, a second championship, badge gates and Victory Road.
+- Add `-Pewter -Game blue` to train Squirtle through evolution and battle
+  Brock without setup commands.
 - Add `-Fast` for opt-in smoke-test fast-forward. The driver samples
   movement every tick and waits for a draw before clicking menu rows.
 
