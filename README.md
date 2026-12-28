@@ -133,7 +133,7 @@ in the overworld for the current session and yields to custom Game Boy bindings.
 
 ## Compatibility and limitations
 
-This public beta supports native battle commands, move selection, Safari
+Mouse Adventure supports native battle commands, move selection, Safari
 choices, level-up messages, party and bag lists, and Pokédex pages.
 Use the dock if a replacement interface ignores direct clicks.
 

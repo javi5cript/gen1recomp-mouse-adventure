@@ -3,7 +3,7 @@
 All notable changes to Mouse Adventure (`click_to_move`) are recorded here.
 This project follows the pre-2.0 Gen1Recomp mod conventions.
 
-## 1.5.0 - public beta (unreleased)
+## 1.5.0 - 2026-12-28
 
 ### Added
 
